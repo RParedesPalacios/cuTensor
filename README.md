@@ -59,3 +59,5 @@ python -c "import cuTensor"
 ```
 
 ## See [examples](examples/)
+
+Última actualización: 18/12/2026
