@@ -59,6 +59,7 @@ void cuTensor::reshape(const tshape &nshape)
 
 void cuTensor::squeeze()
 {
+    if (size == 0) msg("error: cannot squeeze an empty tensor\n");
     tshape nshape;
     for (int i = 0; i < ndim; i++)
     {
@@ -147,6 +148,7 @@ cuTensor * cuTensor::sum(cuTensor *A, cuTensor *B)
 
 cuTensor * cuTensor::sumf(cuTensor *A, float s)
 {
+    if (A->size == 0) msg("error: cannot operate on an empty tensor\n");
     std::unique_ptr<cuTensor> C(new cuTensor(A->shape,A->device));
     gpu_sumf(A->ptr,C->ptr,A->size,s,A->device);
     return C.release();
@@ -210,6 +212,7 @@ void cuTensor::mult2D_out(cuTensor *A, cuTensor *B, cuTensor *C)
 
 cuTensor * cuTensor::mult(cuTensor *A, float s)
 {
+    if (A->size == 0) msg("error: cannot operate on an empty tensor\n");
     std::unique_ptr<cuTensor> C(new cuTensor(A->shape,A->device));
     gpu_mult(A->ptr,C->ptr,A->size,s,A->device);
     return C.release();
@@ -217,8 +220,11 @@ cuTensor * cuTensor::mult(cuTensor *A, float s)
 
 cuTensor * cuTensor::elementwise_product(cuTensor *A, cuTensor *B)
 {
-    if (A->size!=B->size) msg("error tensor size mismatch\n");
     if (A->device!=B->device) msg("error tensor device mismatch\n");
+    if (A->size == 0 || B->size == 0) msg("error: cannot operate on an empty tensor\n");
+    // Elementwise operations require identical shapes (no broadcasting);
+    // comparing only size would accept e.g. (2,3) * (3,2).
+    if (A->shape != B->shape) throw std::invalid_argument("error: shape mismatch for elementwise product\n");
 
     std::unique_ptr<cuTensor> C(new cuTensor(A->shape,A->device));
     gpu_elementwise_product(A->ptr,B->ptr,C->ptr,A->size,A->device);
@@ -227,6 +233,7 @@ cuTensor * cuTensor::elementwise_product(cuTensor *A, cuTensor *B)
 
 cuTensor * cuTensor::inv()
 {
+    if (size == 0) msg("error: cannot operate on an empty tensor\n");
     std::unique_ptr<cuTensor> C(new cuTensor(shape,device));
     gpu_inv(ptr,C->ptr,size,device);
     return C.release();
@@ -234,6 +241,7 @@ cuTensor * cuTensor::inv()
 
 cuTensor * cuTensor::pow(float s)
 {
+    if (size == 0) msg("error: cannot operate on an empty tensor\n");
     std::unique_ptr<cuTensor> C(new cuTensor(shape,device));
     gpu_pow(ptr,C->ptr,size,s,device);
     return C.release();

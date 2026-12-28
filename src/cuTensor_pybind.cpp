@@ -1,4 +1,5 @@
 #include <memory>
+#include <stdexcept>
 #include <pybind11/pybind11.h>
 #include <pybind11/stl.h>
 #include <pybind11/numpy.h>
@@ -20,6 +21,7 @@ static std::vector<py::ssize_t> to_py_shape(const tshape &shape) {
 
 // To apply a python function to the tensor.
 void cuTensor::apply(py::function func, py::args args, py::kwargs kwargs) {
+        if (size == 0) throw std::runtime_error("error: cannot apply a function to an empty tensor\n");
         py::array_t<float> data_array(to_py_shape(shape));
         gpu_copy_from(device, size, ptr, static_cast<float *>(data_array.mutable_data()));
 
@@ -30,6 +32,7 @@ void cuTensor::apply(py::function func, py::args args, py::kwargs kwargs) {
 }
 
  py::array_t<float>cuTensor::to_numpy() {
+        if (size == 0) throw std::runtime_error("error: cannot convert an empty tensor to numpy\n");
         py::array_t<float> data_array(to_py_shape(shape));
         gpu_copy_from(device, size, ptr, static_cast<float *>(data_array.mutable_data()));
         return data_array;
@@ -170,6 +173,9 @@ PYBIND11_MODULE(cuTensor, m) {
             return t;
         }) 
         .def("__truediv__", [](cuTensor& t1, cuTensor& t2) {
+            if (t1.getShape() != t2.getShape()) {
+                throw std::invalid_argument("error: shape mismatch for elementwise division\n");
+            }
             std::unique_ptr<cuTensor> aux(t2.inv());
             cuTensor *t = cuTensor::elementwise_product(&t1, aux.get());
             return t;

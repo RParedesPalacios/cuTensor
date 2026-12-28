@@ -330,7 +330,9 @@ static bool get_cached_lt_plan(int device, int m, int n, int k, MatmulMode mode,
 
     if (!entry.initialized) {
         entry.available = build_lt_plan(device, key, mode, entry.plan);
-        entry.initialized = entry.available;
+        // Always mark the entry resolved: a failed plan is cached as unavailable so
+        // later calls do not rebuild it under the mutex on every matmul.
+        entry.initialized = true;
         if (get_matmul_config().debug) {
             fprintf(
                 stderr,
@@ -339,9 +341,12 @@ static bool get_cached_lt_plan(int device, int m, int n, int k, MatmulMode mode,
                 m, n, k, matmul_mode_name(mode)
             );
         }
+        if (!entry.available) {
+            // Warn about the fallback only once per key/device.
+            fprintf(stderr, "[cuTensor][matmul] cuBLASLt plan unavailable for m=%d n=%d k=%d; falling back to SGEMM\n", m, n, k);
+        }
     }
     if (!entry.available) {
-        fprintf(stderr, "[cuTensor][matmul] cuBLASLt plan unavailable for m=%d n=%d k=%d; falling back to SGEMM\n", m, n, k);
         return false;
     }
 

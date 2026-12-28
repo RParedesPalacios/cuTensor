@@ -3,9 +3,16 @@
 #include <stdexcept>
 #include <vector>
 #include <limits>
+#include <type_traits>
 #include "cutensor.h"
 
 using namespace std;
+
+// Compile-time ownership contract: cuTensor must be non-copyable and movable.
+static_assert(!std::is_copy_constructible<cuTensor>::value, "cuTensor must not be copy constructible");
+static_assert(!std::is_copy_assignable<cuTensor>::value, "cuTensor must not be copy assignable");
+static_assert(std::is_move_constructible<cuTensor>::value, "cuTensor must be move constructible");
+static_assert(std::is_move_assignable<cuTensor>::value, "cuTensor must be move assignable");
 
 void msg(const char *s)
 {
@@ -75,6 +82,49 @@ cuTensor::~cuTensor() noexcept
     }
 }
 
+cuTensor::cuTensor(cuTensor&& other) noexcept
+    : ndim(other.ndim),
+      size(other.size),
+      shape(std::move(other.shape)),
+      device(other.device),
+      ptr(other.ptr),
+      strides(std::move(other.strides)),
+      name(std::move(other.name))
+{
+    // Transfer ownership: the source no longer owns (or points to) the buffer.
+    other.ndim = 0;
+    other.size = 0;
+    other.device = 0;
+    other.ptr = nullptr;
+    other.shape.clear();
+    other.strides.clear();
+    other.name.clear();
+}
+
+cuTensor& cuTensor::operator=(cuTensor&& other) noexcept
+{
+    if (this != &other) {
+        if (ptr != nullptr) {
+            try { gpu_delete_tensor(device, ptr); } catch (...) { }
+        }
+        ndim = other.ndim;
+        size = other.size;
+        shape = std::move(other.shape);
+        device = other.device;
+        ptr = other.ptr;
+        strides = std::move(other.strides);
+        name = std::move(other.name);
+        other.ndim = 0;
+        other.size = 0;
+        other.device = 0;
+        other.ptr = nullptr;
+        other.shape.clear();
+        other.strides.clear();
+        other.name.clear();
+    }
+    return *this;
+}
+
 ////////////////////////////////////////
 // Methods
 ////////////////////////////////////////
@@ -84,6 +134,7 @@ int cuTensor::get_ndim() {
 
 cuTensor *cuTensor::clone() const
 {
+    if (size == 0) msg("error: cannot clone an empty tensor\n");
     cuTensor *B = new cuTensor(shape, device);
     B->name = name;
     gpu_copy_device(device, size, ptr, B->ptr);

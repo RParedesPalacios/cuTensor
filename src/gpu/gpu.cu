@@ -3,6 +3,7 @@
 #include <stdexcept>
 #include <iostream>
 #include <mutex>
+#include <vector>
 
 #include "../../include/gpu/gpu.h"
 
@@ -100,12 +101,15 @@ void gpu_delete_tensor(int dev, float* p)
 /////////////////////////////////////////////////////////////////////////////////////////////////
 void gpu_copy_from(int device, size_t size, float *ptr, float *cpu_ptr)
 {
+    // Empty tensors own no buffer: never call cudaMemcpy with null pointers.
+    if (size == 0) return;
     cudaSetDevice(device);
     check_cuda(cudaMemcpy(cpu_ptr,ptr,size*sizeof(float),cudaMemcpyDeviceToHost),"gpu_copy");
 }
 
 void gpu_copy_to(int device, size_t size, float *cpu_ptr, float *ptr)
 {
+    if (size == 0) return;
     cudaSetDevice(device);
     //copy to device
     check_cuda(cudaMemcpy(ptr,cpu_ptr,size*sizeof(float),cudaMemcpyHostToDevice),"gpu_copy");
@@ -113,6 +117,7 @@ void gpu_copy_to(int device, size_t size, float *cpu_ptr, float *ptr)
 
 void gpu_copy_device(int device, size_t size, float *src, float *dst)
 {
+    if (size == 0) return;
     cudaSetDevice(device);
     check_cuda(cudaMemcpy(dst, src, size * sizeof(float), cudaMemcpyDeviceToDevice), "gpu_copy_device");
 }
@@ -157,25 +162,32 @@ void gpu_fill_void(int device, size_t size, float *ptr) {
 /////////////////////////////////////////////////////////////////////////////////////////////////
 /////////////////////////////////////////////////////////////////////////////////////////////////
 /////////////////////////////////////////////////////////////////////////////////////////////////
-__global__ void fill_strides_(float* a, float *b, int dim, size_t *strides,size_t *nstrides,int *perm,size_t size){
+__global__ void fill_strides_(float* a, float *b, int dim, size_t *strides,size_t *nstrides,int *inv,size_t size){
     size_t thread_id_x = static_cast<size_t>(blockIdx.x)*blockDim.x+threadIdx.x;
 
     if (thread_id_x < size){
         size_t offset = 0;
         size_t pos=static_cast<size_t>(thread_id_x);
         for (int i=0;i<dim-1;i++){
-            offset += (pos/strides[i])*nstrides[perm[i]];
+            // Old axis i corresponds to new axis inv[i] (inv[perm[i]] = i).
+            offset += (pos/strides[i])*nstrides[inv[i]];
             pos=pos%strides[i];
         }
-        offset+=pos*nstrides[perm[dim-1]];
+        offset+=pos*nstrides[inv[dim-1]];
     
         b[offset]=a[thread_id_x];
     }
 }
 void gpu_permute_(int device, size_t size, int dim, size_t *strides, size_t *nstrides,int *perm, float *ptr)
 {
+    if (size == 0 || dim <= 0) return;
     check_cuda(cudaSetDevice(device), "gpu_contiguous_set_device");
     setDims(size);
+    // Host defines nshape[i] = shape[perm[i]] (numpy/torch convention), so new
+    // axis j contains old axis i with j == inv[i]. Passing the inverse
+    // permutation to the kernel keeps cyclic permutations (e.g. [2,0,1]) correct.
+    std::vector<int> inv(static_cast<size_t>(dim), 0);
+    for (int i = 0; i < dim; ++i) inv[static_cast<size_t>(perm[i])] = i;
     struct Buffer {
         void *ptr = nullptr;
         ~Buffer() { if (ptr) cudaFree(ptr); }
@@ -186,7 +198,7 @@ void gpu_permute_(int device, size_t size, int dim, size_t *strides, size_t *nst
     check_cuda(cudaMalloc(&permutation.ptr, dim * sizeof(int)), "gpu_contiguous");
     check_cuda(cudaMemcpy(old_strides.ptr, strides, dim * sizeof(size_t), cudaMemcpyHostToDevice), "gpu_contiguous");
     check_cuda(cudaMemcpy(new_strides.ptr, nstrides, dim * sizeof(size_t), cudaMemcpyHostToDevice), "gpu_contiguous");
-    check_cuda(cudaMemcpy(permutation.ptr, perm, dim * sizeof(int), cudaMemcpyHostToDevice), "gpu_contiguous");
+    check_cuda(cudaMemcpy(permutation.ptr, inv.data(), dim * sizeof(int), cudaMemcpyHostToDevice), "gpu_contiguous");
     fill_strides_<<<dimGrid,dimBlock>>>(ptr, static_cast<float *>(output.ptr), dim,
         static_cast<size_t *>(old_strides.ptr), static_cast<size_t *>(new_strides.ptr),
         static_cast<int *>(permutation.ptr), size);
