@@ -1,5 +1,7 @@
+#pragma once
+#include <cstddef>
+#include <stdexcept>
 #include <cuda.h>
-#include <curand.h>
 #include <cuda_runtime_api.h>
 #include <cublas_v2.h>
 #include <cublasLt.h>
@@ -7,7 +9,7 @@
 
 // MAX THREADS PER BLOCK
 #define MAX_TPB 1024
-#define setDims(size) int setdim_r,setdim_c;setdim_r=(size/MAX_TPB);if (setdim_r==0) {setdim_r=1;setdim_c=size;}else {if (size%MAX_TPB) setdim_r++;setdim_c=MAX_TPB;}dim3 dimGrid(setdim_r);dim3 dimBlock(setdim_c);
+#define setDims(size) size_t setdim_size = (size); if (setdim_size == 0) throw std::runtime_error("error: empty tensor operation"); size_t setdim_r = (setdim_size - 1) / MAX_TPB + 1; if (setdim_r > 2147483647u) throw std::runtime_error("error: tensor exceeds CUDA grid limit"); unsigned int setdim_c = setdim_size < MAX_TPB ? static_cast<unsigned int>(setdim_size) : MAX_TPB; dim3 dimGrid(static_cast<unsigned int>(setdim_r)); dim3 dimBlock(setdim_c);
 
 extern cublasHandle_t hcublas[64];
 extern cublasLtHandle_t hcublaslt[64];
@@ -18,20 +20,14 @@ void check_cublas(cublasStatus_t status, const char *f);
 void hw_info();
 void gpu_init();
 
-void gpu_set_device(int device);
-int gpu_devices();
-
-float* gpu_create_tensor(int dev,long int size);
+float* gpu_create_tensor(int dev,size_t size);
 void gpu_delete_tensor(int dev,float* p);
-void gpu_copy_from(int device, long int size, float *src, float *dst);
-void gpu_copy_to(int device, long int size, float *src, float *dst);
-void gpu_copy_device(int device, long int size, float *src, float *dst);
+void gpu_copy_from(int device, size_t size, float *src, float *dst);
+void gpu_copy_to(int device, size_t size, float *src, float *dst);
+void gpu_copy_device(int device, size_t size, float *src, float *dst);
 
-void gpu_fill(int device, long int size, float *ptr, float v);
-void gpu_fill_void(int device, long int size, float *ptr);
+void gpu_fill(int device, size_t size, float *ptr, float v);
+void gpu_fill_void(int device, size_t size, float *ptr);
 
-void gpu_print_(int device, long int size, float *ptr);
+void gpu_permute_(int device, size_t size, int dim, size_t *strides, size_t *nstrides,int *perm, float *ptr);
 
-void gpu_permute_(int device, long int size, int dim, int *strides, int *nstrides,int *perm, float *ptr);
-
-void gpu_div(int device, long int size, float *A, float s);

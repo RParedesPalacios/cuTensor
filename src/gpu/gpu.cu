@@ -2,14 +2,12 @@
 #include <string>
 #include <stdexcept>
 #include <iostream>
+#include <mutex>
 
 #include "../../include/gpu/gpu.h"
 
 cublasHandle_t hcublas[64];
 cublasLtHandle_t hcublaslt[64];
-curandGenerator_t random_generator[64];
-cublasStatus_t bstatus;
-curandStatus_t rstatus;
 
 
 void check_cuda(cudaError_t err,const char *msg)
@@ -32,12 +30,12 @@ void check_cublas(cublasStatus_t status, const char *f)
 }
 void hw_info()
 {
-    int nDevices;
-    cudaGetDeviceCount(&nDevices);
+    int nDevices = 0;
+    check_cuda(cudaGetDeviceCount(&nDevices), "cudaGetDeviceCount");
     for (int i=0;i<nDevices;i++)
     {
         cudaDeviceProp prop;
-        cudaGetDeviceProperties(&prop,i);
+        check_cuda(cudaGetDeviceProperties(&prop,i), "hw_info_device_properties");
         fprintf(stderr,"GPU device %d, %s\n",i,prop.name);
     }
 }
@@ -45,20 +43,26 @@ void hw_info()
 void gpu_init()
 {
 
-    int nDevices;
-    cudaGetDeviceCount(&nDevices);
+    int nDevices = 0;
+    check_cuda(cudaGetDeviceCount(&nDevices), "cudaGetDeviceCount");
+    if (nDevices == 0) throw std::runtime_error("error: no CUDA devices available");
     if (nDevices > 64) nDevices = 64;
 
     for (int i=0;i<nDevices;i++)
     {
-        cudaSetDevice(i);
-        cudaDeviceProp prop;
-        cudaGetDeviceProperties(&prop,i);
-
-        //fprintf(stderr,"GPU device %d, %s, ready\n",i,prop.name);
-
-        check_cublas(cublasCreate(&(hcublas[i])),"cublasCreate");
-        check_cublas(cublasLtCreate(&(hcublaslt[i])),"cublasLtCreate");
+        try {
+            check_cuda(cudaSetDevice(i), "gpu_init_set_device");
+            cudaDeviceProp prop;
+            check_cuda(cudaGetDeviceProperties(&prop,i), "gpu_init_device_properties");
+            check_cublas(cublasCreate(&(hcublas[i])),"cublasCreate");
+            check_cublas(cublasLtCreate(&(hcublaslt[i])),"cublasLtCreate");
+        } catch (...) {
+            for (int j = 0; j <= i; ++j) {
+                if (hcublaslt[j]) { cublasLtDestroy(hcublaslt[j]); hcublaslt[j] = nullptr; }
+                if (hcublas[j]) { cublasDestroy(hcublas[j]); hcublas[j] = nullptr; }
+            }
+            throw;
+        }
         //fprintf(stderr,"CuBLAS running on GPU device %s\n",prop.name);
     }
 }
@@ -67,26 +71,16 @@ void gpu_init()
 /////////////////////////////////////////////////////////////////////////////////////////////////
 /////////////////////////////////////////////////////////////////////////////////////////////////
 
-void gpu_set_device(int device)
-{
-    cudaSetDevice(device);
-}
-
-int gpu_devices()
-{
-    int nDevices;
-    cudaGetDeviceCount(&nDevices);
-    return nDevices;
-}
-
 /////////////////////////////////////////////////////////////////////////////////////////////////
 /////////////////////////////////////////////////////////////////////////////////////////////////
 /////////////////////////////////////////////////////////////////////////////////////////////////
 
-float* gpu_create_tensor(int dev,long int size)
+float* gpu_create_tensor(int dev,size_t size)
 {
+    static std::once_flag init_flag;
+    std::call_once(init_flag, gpu_init);
     float* devicePointer;
-    if (cudaSetDevice(dev)!=cudaSuccess)
+    if (dev < 0 || dev >= 64 || cudaSetDevice(dev)!=cudaSuccess)
     {
         std::string text = "error setting device "+std::to_string(dev)+" in gpu_create_tensor | (gpu_create_tensor)";
         throw std::runtime_error(text);
@@ -97,27 +91,27 @@ float* gpu_create_tensor(int dev,long int size)
 
 void gpu_delete_tensor(int dev, float* p)
 {
-    cudaSetDevice(dev);
+    check_cuda(cudaSetDevice(dev),"delete_tensor_set_device");
     check_cuda(cudaFree(p),"delete_tensor");
 }
 
 /////////////////////////////////////////////////////////////////////////////////////////////////
 /////////////////////////////////////////////////////////////////////////////////////////////////
 /////////////////////////////////////////////////////////////////////////////////////////////////
-void gpu_copy_from(int device, long int size, float *ptr, float *cpu_ptr)
+void gpu_copy_from(int device, size_t size, float *ptr, float *cpu_ptr)
 {
     cudaSetDevice(device);
     check_cuda(cudaMemcpy(cpu_ptr,ptr,size*sizeof(float),cudaMemcpyDeviceToHost),"gpu_copy");
 }
 
-void gpu_copy_to(int device, long int size, float *cpu_ptr, float *ptr)
+void gpu_copy_to(int device, size_t size, float *cpu_ptr, float *ptr)
 {
     cudaSetDevice(device);
     //copy to device
     check_cuda(cudaMemcpy(ptr,cpu_ptr,size*sizeof(float),cudaMemcpyHostToDevice),"gpu_copy");
 }
 
-void gpu_copy_device(int device, long int size, float *src, float *dst)
+void gpu_copy_device(int device, size_t size, float *src, float *dst)
 {
     cudaSetDevice(device);
     check_cuda(cudaMemcpy(dst, src, size * sizeof(float), cudaMemcpyDeviceToDevice), "gpu_copy_device");
@@ -125,14 +119,14 @@ void gpu_copy_device(int device, long int size, float *src, float *dst)
 
 /////////////////////////////////////////////////////////////////////////////////////////////////
 
-__global__ void fill_(float* a, float v, long int size){
-    long int thread_id_x = threadIdx.x+blockIdx.x*blockDim.x;
+__global__ void fill_(float* a, float v, size_t size){
+    size_t thread_id_x = static_cast<size_t>(blockIdx.x)*blockDim.x+threadIdx.x;
 
     if (thread_id_x < size){
         a[thread_id_x]=v;
     }
 }
-void gpu_fill(int device, long int size, float *ptr, float v) {
+void gpu_fill(int device, size_t size, float *ptr, float v) {
     cudaSetDevice(device);
 
     setDims(size);
@@ -143,14 +137,14 @@ void gpu_fill(int device, long int size, float *ptr, float v) {
 
 /////////////////////////////////////////////////////////////////////////////////////////////////
 
-__global__ void fill_void_(float* a, long int size){
-    long int thread_id_x = threadIdx.x+blockIdx.x*blockDim.x;
+__global__ void fill_void_(float* a, size_t size){
+    size_t thread_id_x = static_cast<size_t>(blockIdx.x)*blockDim.x+threadIdx.x;
 
     if (thread_id_x < size){
         a[thread_id_x]=thread_id_x;
     }
 }
-void gpu_fill_void(int device, long int size, float *ptr) {
+void gpu_fill_void(int device, size_t size, float *ptr) {
     cudaSetDevice(device);
 
     setDims(size);
@@ -160,34 +154,15 @@ void gpu_fill_void(int device, long int size, float *ptr) {
 }
 
 
-__global__ void print_(float* a, long int size){
-    long int thread_id_x = threadIdx.x+blockIdx.x*blockDim.x;
+/////////////////////////////////////////////////////////////////////////////////////////////////
+/////////////////////////////////////////////////////////////////////////////////////////////////
+/////////////////////////////////////////////////////////////////////////////////////////////////
+__global__ void fill_strides_(float* a, float *b, int dim, size_t *strides,size_t *nstrides,int *perm,size_t size){
+    size_t thread_id_x = static_cast<size_t>(blockIdx.x)*blockDim.x+threadIdx.x;
 
     if (thread_id_x < size){
-        printf("%f ",a[thread_id_x]);
-    }
-}
-void gpu_print_(int device, long int size, float *ptr) {
-    cudaSetDevice(device);
-
-    setDims(size);
-
-    //for(int i=0;i<size;i++) 
-      //printf("%f ",ptr[i]);
-
-    //print_<<<dimGrid,dimBlock>>>(ptr,size);
-    //check_cuda(cudaDeviceSynchronize(),"print");
-}
-
-/////////////////////////////////////////////////////////////////////////////////////////////////
-/////////////////////////////////////////////////////////////////////////////////////////////////
-/////////////////////////////////////////////////////////////////////////////////////////////////
-__global__ void fill_strides_(float* a, float *b, int dim, int *strides,int *nstrides,int *perm,long int size){
-    long int thread_id_x = threadIdx.x+blockIdx.x*blockDim.x;
-
-    if (thread_id_x < size){
-        int offset = 0;
-        int pos=thread_id_x;
+        size_t offset = 0;
+        size_t pos=static_cast<size_t>(thread_id_x);
         for (int i=0;i<dim-1;i++){
             offset += (pos/strides[i])*nstrides[perm[i]];
             pos=pos%strides[i];
@@ -197,35 +172,24 @@ __global__ void fill_strides_(float* a, float *b, int dim, int *strides,int *nst
         b[offset]=a[thread_id_x];
     }
 }
-void gpu_permute_(int device, long int size, int dim, int *strides, int *nstrides,int *perm, float *ptr)
-{   
-    float *ptr2;
-
-    cudaSetDevice(device); 
+void gpu_permute_(int device, size_t size, int dim, size_t *strides, size_t *nstrides,int *perm, float *ptr)
+{
+    check_cuda(cudaSetDevice(device), "gpu_contiguous_set_device");
     setDims(size);
-    
-    // create memory for ptr2
-    check_cuda(cudaMalloc((void**)&ptr2,size*sizeof(float)),"gpu_contiguous");
-    // copy the strides and perm to device memory
-    int *strides_d; 
-    int *nstrides_d;
-    int *perm_d;
-    check_cuda(cudaMalloc((void**)&strides_d,dim*sizeof(int)),"gpu_contiguous");
-    check_cuda(cudaMalloc((void**)&nstrides_d,dim*sizeof(int)),"gpu_contiguous");
-    check_cuda(cudaMalloc((void**)&perm_d,dim*sizeof(int)),"gpu_contiguous");
-
-    check_cuda(cudaMemcpy(strides_d,strides,dim*sizeof(int),cudaMemcpyHostToDevice),"gpu_contiguous");
-    check_cuda(cudaMemcpy(nstrides_d,nstrides,dim*sizeof(int),cudaMemcpyHostToDevice),"gpu_contiguous");
-    check_cuda(cudaMemcpy(perm_d,perm,dim*sizeof(int),cudaMemcpyHostToDevice),"gpu_contiguous");
-
-
-    fill_strides_<<<dimGrid,dimBlock>>>(ptr,ptr2,dim,strides_d,nstrides_d,perm_d,size);
-    check_cuda(cudaDeviceSynchronize(),"gpu_contiguous");
-
-    // copy ptr2 to ptr and delete ptr2
-    check_cuda(cudaMemcpy(ptr,ptr2,size*sizeof(float),cudaMemcpyDeviceToDevice),"gpu_contiguous");
-    check_cuda(cudaFree(ptr2),"gpu_contiguous");
-    check_cuda(cudaFree(strides_d),"gpu_contiguous");    
-    check_cuda(cudaFree(nstrides_d),"gpu_contiguous");
-    check_cuda(cudaFree(perm_d),"gpu_contiguous");
+    struct Buffer {
+        void *ptr = nullptr;
+        ~Buffer() { if (ptr) cudaFree(ptr); }
+    } output, old_strides, new_strides, permutation;
+    check_cuda(cudaMalloc(&output.ptr, size * sizeof(float)), "gpu_contiguous");
+    check_cuda(cudaMalloc(&old_strides.ptr, dim * sizeof(size_t)), "gpu_contiguous");
+    check_cuda(cudaMalloc(&new_strides.ptr, dim * sizeof(size_t)), "gpu_contiguous");
+    check_cuda(cudaMalloc(&permutation.ptr, dim * sizeof(int)), "gpu_contiguous");
+    check_cuda(cudaMemcpy(old_strides.ptr, strides, dim * sizeof(size_t), cudaMemcpyHostToDevice), "gpu_contiguous");
+    check_cuda(cudaMemcpy(new_strides.ptr, nstrides, dim * sizeof(size_t), cudaMemcpyHostToDevice), "gpu_contiguous");
+    check_cuda(cudaMemcpy(permutation.ptr, perm, dim * sizeof(int), cudaMemcpyHostToDevice), "gpu_contiguous");
+    fill_strides_<<<dimGrid,dimBlock>>>(ptr, static_cast<float *>(output.ptr), dim,
+        static_cast<size_t *>(old_strides.ptr), static_cast<size_t *>(new_strides.ptr),
+        static_cast<int *>(permutation.ptr), size);
+    check_cuda(cudaDeviceSynchronize(), "gpu_contiguous");
+    check_cuda(cudaMemcpy(ptr, output.ptr, size * sizeof(float), cudaMemcpyDeviceToDevice), "gpu_contiguous");
 }

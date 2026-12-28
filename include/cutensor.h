@@ -1,3 +1,6 @@
+#pragma once
+#include <cstddef>
+#include <string>
 #include <iostream>
 #include <vector>
 #include "gpu.h"
@@ -6,9 +9,8 @@
 #include <pybind11/numpy.h>
 
 namespace py = pybind11;
-using namespace std;
-
-typedef vector<int> tshape;
+typedef std::vector<int> tshape;
+typedef std::vector<size_t> tstrides;
 
 void msg(const char *s);
 
@@ -16,25 +18,25 @@ class cuTensor {
     
     private:
         unsigned int ndim;
-        unsigned long int size;
+        size_t size;
         tshape shape;
         int device;
         float *ptr = nullptr;
 
     // I want to add a new property to the class, the stride of the tensor
-    tshape strides;
+    tstrides strides;
 
     public:
-        string name;
+        std::string name;
 
         cuTensor();
-        cuTensor(const tshape &s, const int dev, const string n);
+        cuTensor(const tshape &s, const int dev, const std::string n);
         cuTensor(const tshape &shape);
-        cuTensor(const tshape &shape, const string n);
+        cuTensor(const tshape &shape, const std::string n);
         cuTensor(const tshape &shape, const int dev);
-        cuTensor(const tshape &shape, float *ptr, const int dev, const string n);
+        cuTensor(const tshape &shape, float *ptr, const int dev, const std::string n);
 
-        ~cuTensor();
+        ~cuTensor() noexcept;
 
     // Methods
     int get_ndim();
@@ -43,16 +45,16 @@ class cuTensor {
     void fill(float value);
     void info();
     void print();
-    string tostr();
+    std::string tostr();
     void reshape(const tshape &newshape);
     void squeeze();
     void unsqueeze(int axis);
     const tshape& getShape() const;
     const int getDim() const;
     const int getDevice() const;
-    const int getSize() const;
-    const tshape& getStride() const;    
-    const string getName() const;
+    size_t getSize() const;
+    const tstrides& getStride() const;    
+    const std::string getName() const;
     void apply(py::function func, py::args args, py::kwargs kwargs);
     py::array_t<float> to_numpy();
 
@@ -67,7 +69,6 @@ class cuTensor {
     cuTensor *inv();
     cuTensor *pow(float s);
 
-    void contiguous(tshape nstride,tshape perm);
     void permute_(tshape perm);
     cuTensor* permute(tshape perm);
 };

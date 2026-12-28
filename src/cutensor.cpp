@@ -1,6 +1,8 @@
 #include <iostream>
 #include <iomanip>
 #include <stdexcept>
+#include <vector>
+#include <limits>
 #include "cutensor.h"
 
 using namespace std;
@@ -40,7 +42,8 @@ cuTensor::cuTensor(const tshape &s, const int dev, const string n)
     size = 1;
     for (int i = static_cast<int>(ndim) - 1; i >= 0; i--) {
         if (shape[i] <= 0) msg("error: shape values must be positive");
-        size *= static_cast<unsigned long int>(shape[i]);
+        if (size > std::numeric_limits<size_t>::max() / static_cast<size_t>(shape[i])) msg("error: tensor size overflow");
+        size *= static_cast<size_t>(shape[i]);
     }
 
     // initialize strides for contiguous layout
@@ -53,6 +56,7 @@ cuTensor::cuTensor(const tshape &s, const int dev, const string n)
         }
     }
 
+    if (size > std::numeric_limits<size_t>::max() / sizeof(float)) msg("error: tensor byte size overflow");
     ptr = gpu_create_tensor(device, size);
 }
 
@@ -64,10 +68,10 @@ cuTensor::cuTensor(const tshape &shape, float *cpu_ptr, const int dev, const str
   gpu_copy_to(device,size,cpu_ptr,ptr);
 }
 
-cuTensor::~cuTensor()
+cuTensor::~cuTensor() noexcept
 {
     if (ptr != nullptr) {
-        gpu_delete_tensor(device, ptr);
+        try { gpu_delete_tensor(device, ptr); } catch (...) { }
     }
 }
 
@@ -113,16 +117,14 @@ void cuTensor::print()
 void cuTensor::info()
 {
     cout << "---- Tensor content ----\n";
-    float *ptr2 = new float[size];
-    gpu_copy_from(device, size, ptr, ptr2);
+    vector<float> ptr2(size);
+    gpu_copy_from(device, size, ptr, ptr2.data());
     cout << name << " : ";
-    for (int i = 0; i < size; i++)
+    for (size_t i = 0; i < size; i++)
     {
         cout << fixed << setprecision(4) << ptr2[i] << " ";
     }   
-    //gpu_print_(device, size, ptr); 
     cout << endl << "------------------------\n";
-    delete[] ptr2;
 }
 
 string shape_to_string(const tshape &shape)
@@ -152,7 +154,7 @@ const tshape& cuTensor::getShape() const
 {
     return shape;
 }
-const tshape& cuTensor::getStride() const 
+const tstrides& cuTensor::getStride() const 
 {
     return strides;
 }
@@ -164,7 +166,7 @@ const int cuTensor::getDevice() const
 {
     return device;
 }
-const int cuTensor::getSize() const 
+size_t cuTensor::getSize() const 
 {
     return size;
 }

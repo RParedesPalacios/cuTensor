@@ -276,7 +276,8 @@ def write_markdown_report(
     args: argparse.Namespace,
 ) -> None:
     speedups = [r.speedup_cutensor_vs_torch for r in results]
-    geo_mean_speedup = math.exp(mean(math.log(x) for x in speedups if x > 0))
+    finite_speedups = [x for x in speedups if math.isfinite(x) and x > 0]
+    geo_mean_speedup = math.exp(mean(math.log(x) for x in finite_speedups)) if finite_speedups else None
     cutensor_wins = sum(1 for r in results if r.winner == "cuTensor")
     torch_wins = sum(1 for r in results if r.winner == "PyTorch")
     ties = len(results) - cutensor_wins - torch_wins
@@ -284,16 +285,21 @@ def write_markdown_report(
     best = max(results, key=lambda r: r.speedup_cutensor_vs_torch)
     worst = min(results, key=lambda r: r.speedup_cutensor_vs_torch)
 
-    split = max(1, len(results) // 2)
-    small_bucket = results[:split]
-    large_bucket = results[split:]
+    sorted_results = sorted(results, key=lambda r: r.size)
+    split = max(1, len(sorted_results) // 2)
+    small_bucket = sorted_results[:split]
+    large_bucket = sorted_results[split:]
     if not large_bucket:
         large_bucket = small_bucket
 
-    small_avg = mean(r.speedup_cutensor_vs_torch for r in small_bucket)
-    large_avg = mean(r.speedup_cutensor_vs_torch for r in large_bucket)
+    small_values = [r.speedup_cutensor_vs_torch for r in small_bucket if math.isfinite(r.speedup_cutensor_vs_torch)]
+    large_values = [r.speedup_cutensor_vs_torch for r in large_bucket if math.isfinite(r.speedup_cutensor_vs_torch)]
+    small_avg = mean(small_values) if small_values else None
+    large_avg = mean(large_values) if large_values else None
 
-    if large_avg > small_avg:
+    if small_avg is None or large_avg is None:
+        trend = "No hay datos finitos suficientes para evaluar la tendencia."
+    elif large_avg > small_avg:
         trend = "cuTensor mejora su ventaja a medida que crece el tamano."
     elif large_avg < small_avg:
         trend = "cuTensor pierde ventaja relativa en tamanos grandes."
@@ -338,7 +344,8 @@ def write_markdown_report(
     lines.append(f"- Victorias cuTensor: **{cutensor_wins}**")
     lines.append(f"- Victorias PyTorch: **{torch_wins}**")
     lines.append(f"- Empates: **{ties}**")
-    lines.append(f"- Speedup geometrico medio (cuTensor vs PyTorch): **{geo_mean_speedup:.3f}x**")
+    geo_text = f"{geo_mean_speedup:.3f}x" if geo_mean_speedup is not None else "N/D"
+    lines.append(f"- Speedup geometrico medio (cuTensor vs PyTorch, valores finitos positivos): **{geo_text}**")
     lines.append(
         f"- Mejor caso cuTensor: **{best.size}x{best.size}** ({best.speedup_cutensor_vs_torch:.3f}x)"
     )

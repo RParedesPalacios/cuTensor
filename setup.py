@@ -4,6 +4,7 @@ import subprocess
 import os
 import platform
 import shutil
+import re
 
 class CMakeExtension(Extension):
     def __init__(self, name, sourcedir=''):
@@ -18,7 +19,7 @@ class CMakeBuild(build_ext):
     def build_extension(self, ext):
         extdir = os.path.abspath(os.path.dirname(self.get_ext_fullpath(ext.name)))
         cmake_args = ['-DCMAKE_LIBRARY_OUTPUT_DIRECTORY=' + extdir,
-                      '-DPYTHON_EXECUTABLE=' + os.sys.executable]
+                      '-DPython_EXECUTABLE=' + os.sys.executable]
         cuda_compiler = self._resolve_cuda_compiler()
         if cuda_compiler:
             cmake_args.append('-DCMAKE_CUDA_COMPILER=' + cuda_compiler)
@@ -33,6 +34,7 @@ class CMakeBuild(build_ext):
             cmake_args.append('-DCMAKE_CUDA_FLAGS=' + cuda_flags)
 
         cfg = 'Debug' if self.debug else 'Release'
+        cmake_args.append('-DCMAKE_BUILD_TYPE=' + cfg)
         build_args = ['--config', cfg]
 
         if not os.path.exists(self.build_temp):
@@ -91,7 +93,9 @@ class CMakeBuild(build_ext):
 
 setup(
     name='cuTensor',
-    version='0.1',
+    version=re.search(r'^#define CUTENSOR_VERSION "([^"]+)"',
+                      open(os.path.join(os.path.dirname(__file__), 'include', 'version.h'), encoding='utf-8').read(),
+                      re.MULTILINE).group(1),
     author='Roberto Paredes',
     description='Python bindings for cuTensor C++/CUDA library',
     long_description='',
@@ -103,6 +107,6 @@ setup(
         'License :: OSI Approved :: MIT License',
         'Programming Language :: Python :: 3',
         'Programming Language :: C++',
-        'Operating System :: OS Independent',
+        'Operating System :: POSIX :: Linux',
     ],
 )

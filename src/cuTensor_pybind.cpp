@@ -1,10 +1,12 @@
+#include <memory>
 #include <pybind11/pybind11.h>
 #include <pybind11/stl.h>
 #include <pybind11/numpy.h>
 #include "cutensor.h" 
 namespace py = pybind11;
+using std::string;
 
-string version("0.1");
+#include "version.h"
 
 static std::vector<py::ssize_t> to_py_shape(const tshape &shape) {
     std::vector<py::ssize_t> py_shape;
@@ -51,13 +53,8 @@ static cuTensor* from_file(const string filename, const int device=0, const stri
 }
 
 PYBIND11_MODULE(cuTensor, m) {  
-    // Call gpu_init() directly to ensure it runs on module import
-    gpu_init(); 
-
-    
-    //m.def("gpu_init", &gpu_init); // If you also want to expose it to Python
     m.def("hw_info", &hw_info);
-    m.attr("__version__") = version;
+    m.attr("__version__") = CUTENSOR_VERSION;
     
     py::class_<cuTensor>(m, "cuTensor")
         .def(py::init<>())
@@ -118,7 +115,7 @@ PYBIND11_MODULE(cuTensor, m) {
         .def("__len__", &cuTensor::getSize)
         .def("__invert__",[](cuTensor &self) {
             if (self.get_ndim()!=2){
-                throw py::value_error("transpose only for 2D Tensor, use permute instead");
+                throw py::value_error("~ (transpose) only for 2D Tensor, use permute instead");
             }
             return self.permute({1,0});
         })
@@ -127,9 +124,8 @@ PYBIND11_MODULE(cuTensor, m) {
             return t;
         })
         .def("__sub__", [](cuTensor& t1, cuTensor& t2) {
-            cuTensor *neg = cuTensor::mult(&t2, -1);
-            cuTensor *out = cuTensor::sum(&t1, neg);
-            delete neg;
+            std::unique_ptr<cuTensor> neg(cuTensor::mult(&t2, -1));
+            cuTensor *out = cuTensor::sum(&t1, neg.get());
             return out;
         })
         .def("__add__", [](cuTensor& t1, float s) {
@@ -145,9 +141,8 @@ PYBIND11_MODULE(cuTensor, m) {
             return t;
         })
         .def("__rsub__", [](cuTensor& t1, float s) {
-            cuTensor *t = cuTensor::mult(&t1, -1);
-            cuTensor *t2 = cuTensor::sumf(t, s);
-            delete t;
+            std::unique_ptr<cuTensor> t(cuTensor::mult(&t1, -1));
+            cuTensor *t2 = cuTensor::sumf(t.get(), s);
             return t2;
         })
         .def("__neg__", [](cuTensor& t1) {
@@ -175,15 +170,13 @@ PYBIND11_MODULE(cuTensor, m) {
             return t;
         }) 
         .def("__truediv__", [](cuTensor& t1, cuTensor& t2) {
-            cuTensor *aux = t2.inv();
-            cuTensor *t = cuTensor::elementwise_product(&t1, aux);
-            delete aux;
+            std::unique_ptr<cuTensor> aux(t2.inv());
+            cuTensor *t = cuTensor::elementwise_product(&t1, aux.get());
             return t;
         })
         .def("__rtruediv__", [](cuTensor& t1, float s) {
-            cuTensor *t = t1.inv();
-            cuTensor *t2 = cuTensor::mult(t, s);
-            delete t;
+            std::unique_ptr<cuTensor> t(t1.inv());
+            cuTensor *t2 = cuTensor::mult(t.get(), s);
             return t2;
         })
         .def("__pow__", [](cuTensor& t1, float s) {

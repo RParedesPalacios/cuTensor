@@ -12,42 +12,68 @@
 #include "gpu.h"
 #include "gpu_ops.h"
 
-__global__ void gpu_sum_(float* a, float *b, float *c, long int size, bool inc){
-    long int thread_id_x = threadIdx.x+blockIdx.x*blockDim.x;
-
-    if (thread_id_x < size){
-        if (inc) 
-            c[thread_id_x]+=a[thread_id_x]+b[thread_id_x];
-        else 
-            c[thread_id_x]=a[thread_id_x]+b[thread_id_x];            
+__global__ void gpu_sum_(const float *a, const float *b, float *c, size_t size,
+                         int rank, const size_t *meta) {
+    size_t idx = static_cast<size_t>(blockIdx.x) * blockDim.x + threadIdx.x;
+    if (idx >= size) return;
+    size_t pos = idx, ai = 0, bi = 0;
+    for (int d = rank - 1; d >= 0; --d) {
+        size_t coordinate = pos % meta[d];
+        pos /= meta[d];
+        ai += coordinate * meta[rank + d];
+        bi += coordinate * meta[2 * rank + d];
     }
+    c[idx] = a[ai] + b[bi];
 }
 
-void gpu_sum(float *ptrA, float *ptrB, float *ptrC, long int Asize, long int Bsize, int device, bool inc)
+void gpu_sum(float *ptrA, float *ptrB, float *ptrC, size_t size, size_t Asize, size_t Bsize,
+             const std::vector<int>& ashape, const std::vector<int>& bshape,
+             const std::vector<int>& outshape, int device)
 {
-    cudaSetDevice(device);
-    setDims(Bsize);
-
-    int m=Asize/Bsize;
-    for(int i=0;i<m;i++){
-        gpu_sum_<<<dimGrid,dimBlock>>>(ptrA+i*Bsize,ptrB,ptrC+i*Bsize,Bsize,inc);
-        check_cuda(cudaDeviceSynchronize(),"gpu_sum_");
+    if (size <= 0 || Asize <= 0 || Bsize <= 0) throw std::runtime_error("error: cannot sum an empty tensor");
+    check_cuda(cudaSetDevice(device), "gpu_sum_set_device");
+    const int rank = static_cast<int>(outshape.size());
+    std::vector<size_t> meta(static_cast<size_t>(rank) * 3, 0);
+    size_t astride = 1, bstride = 1;
+    for (int d = rank - 1; d >= 0; --d) {
+        const int ai = d - (rank - static_cast<int>(ashape.size()));
+        const int bi = d - (rank - static_cast<int>(bshape.size()));
+        meta[d] = outshape[d];
+        if (ai >= 0) {
+            meta[rank + d] = ashape[ai] == 1 ? 0 : astride;
+            astride *= ashape[ai];
+        }
+        if (bi >= 0) {
+            meta[2 * rank + d] = bshape[bi] == 1 ? 0 : bstride;
+            bstride *= bshape[bi];
+        }
     }
+    struct DeviceMeta {
+        size_t *ptr = nullptr;
+        ~DeviceMeta() { if (ptr) cudaFree(ptr); }
+    } device_meta;
+    if (!meta.empty()) {
+        check_cuda(cudaMalloc(reinterpret_cast<void **>(&device_meta.ptr), meta.size() * sizeof(size_t)), "gpu_sum_metadata");
+        check_cuda(cudaMemcpy(device_meta.ptr, meta.data(), meta.size() * sizeof(size_t), cudaMemcpyHostToDevice), "gpu_sum_metadata");
+    }
+    setDims(size);
+    gpu_sum_<<<dimGrid,dimBlock>>>(ptrA, ptrB, ptrC, size, rank, device_meta.ptr);
+    check_cuda(cudaDeviceSynchronize(), "gpu_sum_");
 }
 
-__global__ void gpu_sumf_(float* a, float *c, long int size, float s, int device){
-    long int thread_id_x = threadIdx.x+blockIdx.x*blockDim.x;
+__global__ void gpu_sumf_(float* a, float *c, size_t size, float s){
+    size_t thread_id_x = static_cast<size_t>(blockIdx.x)*blockDim.x+threadIdx.x;
 
     if (thread_id_x < size){
         c[thread_id_x]=a[thread_id_x]+s;
                
     }
 }
-void gpu_sumf(float *ptrA, float *ptrC, long int size, float s, int device)
+void gpu_sumf(float *ptrA, float *ptrC, size_t size, float s, int device)
 {
     cudaSetDevice(device);
     setDims(size);
-    gpu_sumf_<<<dimGrid,dimBlock>>>(ptrA,ptrC,size,s,device);
+    gpu_sumf_<<<dimGrid,dimBlock>>>(ptrA,ptrC,size,s);
     check_cuda(cudaDeviceSynchronize(),"gpu_sumf_");
 }
 
@@ -56,6 +82,7 @@ static void* lt_workspace[64] = {nullptr};
 static size_t lt_workspace_bytes[64] = {0};
 static bool cublas_math_mode_configured[64] = {false};
 static std::mutex cublas_math_mode_mutex[64];
+static std::mutex matmul_mutex[64];
 
 enum class MatmulMode {
     FP32,
@@ -81,6 +108,8 @@ static MatmulMode parse_matmul_mode(const char *value)
     std::string v(value);
     std::transform(v.begin(), v.end(), v.begin(), [](unsigned char c){ return std::tolower(c); });
     if (v == "tf32") return MatmulMode::TF32;
+    if (v == "fp32") return MatmulMode::FP32;
+    fprintf(stderr, "[cuTensor][matmul] unknown mode '%s'; using fp32\n", value);
     return MatmulMode::FP32;
 }
 
@@ -191,6 +220,20 @@ static void destroy_lt_plan(LtPlan &plan)
     plan = LtPlan{};
 }
 
+struct LtCleanup {
+    ~LtCleanup() {
+        for (int device = 0; device < 64; ++device) {
+            if (!hcublas[device] && !hcublaslt[device] && !lt_workspace[device] && lt_plan_cache[device].empty()) continue;
+            cudaSetDevice(device);
+            for (auto &entry : lt_plan_cache[device]) destroy_lt_plan(entry.second.plan);
+            if (lt_workspace[device]) cudaFree(lt_workspace[device]);
+            if (hcublaslt[device]) cublasLtDestroy(hcublaslt[device]);
+            if (hcublas[device]) cublasDestroy(hcublas[device]);
+        }
+    }
+};
+static LtCleanup lt_cleanup;
+
 static LtKey make_lt_key(int m, int n, int k, MatmulMode mode)
 {
     LtKey key;
@@ -286,8 +329,8 @@ static bool get_cached_lt_plan(int device, int m, int n, int k, MatmulMode mode,
     auto &entry = lt_plan_cache[device][key];
 
     if (!entry.initialized) {
-        entry.initialized = true;
         entry.available = build_lt_plan(device, key, mode, entry.plan);
+        entry.initialized = entry.available;
         if (get_matmul_config().debug) {
             fprintf(
                 stderr,
@@ -297,7 +340,10 @@ static bool get_cached_lt_plan(int device, int m, int n, int k, MatmulMode mode,
             );
         }
     }
-    if (!entry.available) return false;
+    if (!entry.available) {
+        fprintf(stderr, "[cuTensor][matmul] cuBLASLt plan unavailable for m=%d n=%d k=%d; falling back to SGEMM\n", m, n, k);
+        return false;
+    }
 
     plan_out = entry.plan;
     return true;
@@ -370,6 +416,7 @@ void gpu_mult2D(float *ptrA, float *ptrB, float *ptrC, int m, int n, int k, int 
     if (device < 0 || device >= 64) {
         throw std::runtime_error("error setting device in gpu_mult2D");
     }
+    std::lock_guard<std::mutex> lock(matmul_mutex[device]);
     check_cuda(cudaSetDevice(device), "gpu_mult2D_set_device");
     const MatmulConfig &cfg = get_matmul_config();
     ensure_cublas_math_mode(device, cfg.mode);
@@ -393,17 +440,19 @@ void gpu_mult2D(float *ptrA, float *ptrB, float *ptrC, int m, int n, int k, int 
             "cublasSgemm"
         );
     }
+    // Keep the per-device workspace locked until the submitted work completes.
+    check_cuda(cudaDeviceSynchronize(), "gpu_mult2D");
 }
 
-__global__ void gpu_elementwise_product_(float *a, float *b, float *c, long int size){
-    long int thread_id_x = threadIdx.x+blockIdx.x*blockDim.x;
+__global__ void gpu_elementwise_product_(float *a, float *b, float *c, size_t size){
+    size_t thread_id_x = static_cast<size_t>(blockIdx.x)*blockDim.x+threadIdx.x;
 
     if (thread_id_x < size){
         c[thread_id_x]=a[thread_id_x]*b[thread_id_x];
     }
 }   
 
-void gpu_elementwise_product(float *ptrA, float *ptrB, float *ptrC, long int size, int device)
+void gpu_elementwise_product(float *ptrA, float *ptrB, float *ptrC, size_t size, int device)
 {
     cudaSetDevice(device);
     setDims(size);
@@ -412,15 +461,15 @@ void gpu_elementwise_product(float *ptrA, float *ptrB, float *ptrC, long int siz
 }
 
 // gpu scalar multiplication
-__global__ void gpu_mult_(float *a, float *c, long int size, float s){
-    long int thread_id_x = threadIdx.x+blockIdx.x*blockDim.x;
+__global__ void gpu_mult_(float *a, float *c, size_t size, float s){
+    size_t thread_id_x = static_cast<size_t>(blockIdx.x)*blockDim.x+threadIdx.x;
 
     if (thread_id_x < size){
         c[thread_id_x]=a[thread_id_x]*s;
     }
 }
 
-void gpu_mult(float *ptrA, float *ptrC,long int size,float s,int device)
+void gpu_mult(float *ptrA, float *ptrC,size_t size,float s,int device)
 {
     cudaSetDevice(device);
     setDims(size);
@@ -428,15 +477,15 @@ void gpu_mult(float *ptrA, float *ptrC,long int size,float s,int device)
     check_cuda(cudaDeviceSynchronize(),"gpu_mult_");
 }
 
-__global__ void gpu_inv_(float *a, float *c, long int size){
-    long int thread_id_x = threadIdx.x+blockIdx.x*blockDim.x;
+__global__ void gpu_inv_(float *a, float *c, size_t size){
+    size_t thread_id_x = static_cast<size_t>(blockIdx.x)*blockDim.x+threadIdx.x;
 
     if (thread_id_x < size){
         c[thread_id_x]=1.0/a[thread_id_x];
     }
 }
 
-void gpu_inv(float *ptrA, float *ptrC, long int size, int device)
+void gpu_inv(float *ptrA, float *ptrC, size_t size, int device)
 {
     cudaSetDevice(device);
     setDims(size);
@@ -447,15 +496,15 @@ void gpu_inv(float *ptrA, float *ptrC, long int size, int device)
 }
 
 
-__global__ void gpu_pow_(float *a, float *c, long int size, float s){
-    long int thread_id_x = threadIdx.x+blockIdx.x*blockDim.x;
+__global__ void gpu_pow_(float *a, float *c, size_t size, float s){
+    size_t thread_id_x = static_cast<size_t>(blockIdx.x)*blockDim.x+threadIdx.x;
 
     if (thread_id_x < size){
         c[thread_id_x]=pow(a[thread_id_x],s);
     }
 }
 
-void gpu_pow(float *ptrA, float *ptrC, long int size, float s, int device)
+void gpu_pow(float *ptrA, float *ptrC, size_t size, float s, int device)
 {
     cudaSetDevice(device);
     setDims(size);

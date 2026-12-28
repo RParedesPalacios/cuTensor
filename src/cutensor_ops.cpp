@@ -1,5 +1,8 @@
 #include <iostream>
 #include <iomanip>
+#include <memory>
+#include <algorithm>
+#include <limits>
 #include "cutensor.h"
 #include "gpu_ops.h"
 
@@ -8,7 +11,7 @@ using namespace std;
 /// reshape tensor to a new shape, admiting "-1" e.g. (2,3,5) to (-1,5) should be (6,5) 
 void cuTensor::reshape(const tshape &nshape)
 {
-    unsigned long int newsize = 1;
+    size_t newsize = 1;
     int neg_index = -1;
     tshape newshape = nshape;
 
@@ -21,21 +24,23 @@ void cuTensor::reshape(const tshape &nshape)
         }
         else {
             if (newshape[i] <= 0) msg("error: shape values must be positive or -1\n");
-            newsize *= static_cast<unsigned long int>(newshape[i]);
+            if (newsize > std::numeric_limits<size_t>::max() / static_cast<size_t>(newshape[i])) msg("error: tensor size overflow");
+            newsize *= static_cast<size_t>(newshape[i]);
         }
     }
 
     if (neg_index != -1)
     {
-        if (newsize == 0 || size % newsize != 0) msg("error: cannot reshape tensor, size mismatch\n");
+        if (newsize == 0 || size % newsize != 0) msg("error: size mismatch. cannot reshape tensor\n");
+        if (size / newsize > static_cast<size_t>(std::numeric_limits<int>::max())) msg("error: inferred shape exceeds dimension limits\n");
         int inferred = static_cast<int>(size / newsize);
         if (inferred <= 0) msg("error: inferred shape is not positive\n");
         newshape[neg_index] = inferred;
-        newsize *= static_cast<unsigned long int>(inferred);
+        newsize *= static_cast<size_t>(inferred);
     }
     else
     {
-        if (newsize != size) msg("error: cannot reshape tensor, size mismatch\n");
+        if (newsize != size) msg("error: size mismatch. cannot reshape tensor\n");
     }
 
     shape = newshape;
@@ -80,9 +85,9 @@ void cuTensor::unsqueeze(int axis)
 ////////////////////////////////////////////////////////////////
 cuTensor* cuTensor::permute(tshape perm)
 {
-    cuTensor *C=clone();
+    std::unique_ptr<cuTensor> C(clone());
     C->permute_(perm);
-    return C;
+    return C.release();
 }
 
 void cuTensor::permute_(tshape perm)
@@ -107,17 +112,16 @@ void cuTensor::permute_(tshape perm)
     {
         nshape[i] = shape[perm[i]];
     }
-    shape = nshape;
-
     // new strides
-    tshape nstrides(ndim);
+    tstrides nstrides(ndim);
     nstrides[ndim - 1] = 1;
     for (int i = static_cast<int>(ndim) - 2; i >= 0; i--) {
-        nstrides[i] = nstrides[i + 1] * shape[i + 1];
+        nstrides[i] = nstrides[i + 1] * nshape[i + 1];
     }    
     gpu_permute_(device, size, ndim, strides.data(), nstrides.data(), perm.data(), ptr);
 
-    strides=nstrides;
+    shape.swap(nshape);
+    strides.swap(nstrides);
 }
 
 
@@ -126,137 +130,89 @@ void cuTensor::permute_(tshape perm)
 ///////////////////////////////////////////
 cuTensor * cuTensor::sum(cuTensor *A, cuTensor *B)
 {
-    long int As=A->size;
-    long int Bs=B->size;
-    cuTensor *C;
-    
-    if (A->device!=B->device) msg("error tensor device mismatch\n");
-    
-    if (As>Bs) {
-        if (As%Bs!=0) msg("error tensor size mismatch\n");
-        C=new cuTensor(A->shape,A->device);
-        gpu_sum(A->ptr,B->ptr,C->ptr,As,Bs,A->device,false);
+    if (A->device != B->device) msg("error tensor device mismatch\n");
+    if (A->size == 0 || B->size == 0) msg("error: cannot sum an empty tensor\n");
+    const size_t rank = std::max(A->shape.size(), B->shape.size());
+    tshape outshape(rank, 1);
+    for (size_t i = 0; i < rank; ++i) {
+        const int adim = i < rank - A->shape.size() ? 1 : A->shape[i - (rank - A->shape.size())];
+        const int bdim = i < rank - B->shape.size() ? 1 : B->shape[i - (rank - B->shape.size())];
+        if (adim != bdim && adim != 1 && bdim != 1) msg("error tensor shape mismatch for broadcasting\n");
+        outshape[i] = std::max(adim, bdim);
     }
-    else {
-        if (Bs%As!=0) msg("error tensor size mismatch\n");
-        C=new cuTensor(B->shape,B->device);
-        gpu_sum(B->ptr,A->ptr,C->ptr,Bs,As,B->device,false);
-    }
-
-    return C;
+    std::unique_ptr<cuTensor> C(new cuTensor(outshape, A->device));
+    gpu_sum(A->ptr, B->ptr, C->ptr, C->size, A->size, B->size, A->shape, B->shape, outshape, A->device);
+    return C.release();
 }
 
 cuTensor * cuTensor::sumf(cuTensor *A, float s)
 {
-    cuTensor *C=new cuTensor(A->shape,A->device);
+    std::unique_ptr<cuTensor> C(new cuTensor(A->shape,A->device));
     gpu_sumf(A->ptr,C->ptr,A->size,s,A->device);
-    return C;
+    return C.release();
 }
 
-void find_match_dims(tshape a, tshape b, int &apos, int &bpos, int &match )
+void find_match_dims(const tshape &a, const tshape &b, int &apos, int &bpos, int &match)
 {
-    int i,j;
-
-    for (i=a.size()-1;i>=1;i--) {
-        int m=1;
-        for(j=i;j<a.size();j++) m*=a[j];
-        
-        int s=1;
-        for(j=0;j<b.size()-1;j++) {
-            s*=b[j];
-            if (s==m) break;
+    for (int i = static_cast<int>(a.size()) - 1; i >= 1; --i) {
+        long long m = 1;
+        for (size_t j = i; j < a.size(); ++j) {
+            if (m > std::numeric_limits<int>::max() / a[j]) msg("error tensor size exceeds matrix limits\n");
+            m *= a[j];
         }
-
-        if (j<b.size()-1) {
-            match=m; apos=i; bpos=j;
-            return;
+        long long s = 1;
+        for (size_t j = 0; j + 1 < b.size(); ++j) {
+            if (s > std::numeric_limits<int>::max() / b[j]) break;
+            s *= b[j];
+            if (s == m) { apos = i; bpos = static_cast<int>(j); match = static_cast<int>(m); return; }
         }
     }
-
-    if (i<1) match=-1;
-    return;
+    match = -1;
 }
 
 cuTensor * cuTensor::mult2D(cuTensor *A, cuTensor *B)
 {
-    
-    tshape inis,ends;
-    tshape As=A->shape;
-    tshape Bs=B->shape;
-    int apos,bpos,match;
-    
-    if (A->ndim<2) msg("error tensor size mismatch\n");
-    if (B->ndim<2) msg("error tensor size mismatch\n");
-    
-    find_match_dims(A->shape, B->shape, apos,bpos,match);
-
-    if (match==-1) msg("error tensor size mismatch\n");
-
-    inis={A->shape.begin(),A->shape.begin()+apos};
-    ends={B->shape.begin()+bpos+1,B->shape.end()};
-
-    A->reshape({-1,match});
-    B->reshape({match,-1});
-
-    if (A->shape[1]!=B->shape[0]) msg("error tensor size mismatch\n");
-    if (A->device!=B->device) msg("error tensor device mismatch\n");
-
-    cuTensor *C=new cuTensor({A->shape[0],B->shape[1]},A->device);
-    gpu_mult2D(A->ptr,B->ptr,C->ptr,A->shape[0],A->shape[1],B->shape[1],A->device);
-
-    // create new shape concatenating inis and ends
-    tshape newshape;
-    newshape.insert(newshape.end(),inis.begin(),inis.end());
-    newshape.insert(newshape.end(),ends.begin(),ends.end());
-
-    C->reshape(newshape);
-    A->reshape(As);
-    B->reshape(Bs);
-
-    return C;
+    if (A->ndim < 2 || B->ndim < 2) msg("error: matrix multiplication requires at least 2 dimensions\n");
+    if (A->device != B->device) msg("error tensor device mismatch\n");
+    int apos, bpos, match;
+    find_match_dims(A->shape, B->shape, apos, bpos, match);
+    if (match == -1) msg("error tensor size mismatch\n");
+    const auto m = A->size / match;
+    const auto k = B->size / match;
+    if (m > static_cast<decltype(m)>(std::numeric_limits<int>::max()) ||
+        k > static_cast<decltype(k)>(std::numeric_limits<int>::max()))
+        msg("error tensor size exceeds matrix limits\n");
+    tshape outshape(A->shape.begin(), A->shape.begin() + apos);
+    outshape.insert(outshape.end(), B->shape.begin() + bpos + 1, B->shape.end());
+    std::unique_ptr<cuTensor> C(new cuTensor(outshape, A->device));
+    gpu_mult2D(A->ptr, B->ptr, C->ptr, static_cast<int>(m), match, static_cast<int>(k), A->device);
+    return C.release();
 }
 
 void cuTensor::mult2D_out(cuTensor *A, cuTensor *B, cuTensor *C)
 {
-    tshape inis, ends;
-    tshape As = A->shape;
-    tshape Bs = B->shape;
+    if (A->ndim < 2 || B->ndim < 2) msg("error: matrix multiplication requires at least 2 dimensions\n");
+    if (A->device != B->device || C->device != A->device) msg("error tensor device mismatch\n");
     int apos, bpos, match;
-
-    if (A->ndim < 2) msg("error tensor size mismatch\n");
-    if (B->ndim < 2) msg("error tensor size mismatch\n");
-    if (A->device != B->device) msg("error tensor device mismatch\n");
-    if (C->device != A->device) msg("error tensor device mismatch\n");
-
     find_match_dims(A->shape, B->shape, apos, bpos, match);
     if (match == -1) msg("error tensor size mismatch\n");
-
-    inis = {A->shape.begin(), A->shape.begin() + apos};
-    ends = {B->shape.begin() + bpos + 1, B->shape.end()};
-
-    tshape outshape;
-    outshape.insert(outshape.end(), inis.begin(), inis.end());
-    outshape.insert(outshape.end(), ends.begin(), ends.end());
-
+    tshape outshape(A->shape.begin(), A->shape.begin() + apos);
+    outshape.insert(outshape.end(), B->shape.begin() + bpos + 1, B->shape.end());
     if (C->shape != outshape) msg("error output tensor shape mismatch\n");
-
-    A->reshape({-1, match});
-    B->reshape({match, -1});
-
-    if (A->shape[1] != B->shape[0]) msg("error tensor size mismatch\n");
-    if (A->shape[0] * B->shape[1] != C->size) msg("error output tensor size mismatch\n");
-
-    gpu_mult2D(A->ptr, B->ptr, C->ptr, A->shape[0], A->shape[1], B->shape[1], A->device);
-
-    A->reshape(As);
-    B->reshape(Bs);
+    if (C == A || C == B) msg("error: output tensor must not alias an input\n");
+    const auto m = A->size / match;
+    const auto k = B->size / match;
+    if (m > static_cast<decltype(m)>(std::numeric_limits<int>::max()) ||
+        k > static_cast<decltype(k)>(std::numeric_limits<int>::max()))
+        msg("error tensor size exceeds matrix limits\n");
+    gpu_mult2D(A->ptr, B->ptr, C->ptr, static_cast<int>(m), match, static_cast<int>(k), A->device);
 }
 
 cuTensor * cuTensor::mult(cuTensor *A, float s)
 {
-    cuTensor *C=new cuTensor(A->shape,A->device);
+    std::unique_ptr<cuTensor> C(new cuTensor(A->shape,A->device));
     gpu_mult(A->ptr,C->ptr,A->size,s,A->device);
-    return C;
+    return C.release();
 }
 
 cuTensor * cuTensor::elementwise_product(cuTensor *A, cuTensor *B)
@@ -264,21 +220,21 @@ cuTensor * cuTensor::elementwise_product(cuTensor *A, cuTensor *B)
     if (A->size!=B->size) msg("error tensor size mismatch\n");
     if (A->device!=B->device) msg("error tensor device mismatch\n");
 
-    cuTensor *C=new cuTensor(A->shape,A->device);
+    std::unique_ptr<cuTensor> C(new cuTensor(A->shape,A->device));
     gpu_elementwise_product(A->ptr,B->ptr,C->ptr,A->size,A->device);
-    return C;
+    return C.release();
 }
 
 cuTensor * cuTensor::inv()
 {
-    cuTensor *C=new cuTensor(shape,device);
+    std::unique_ptr<cuTensor> C(new cuTensor(shape,device));
     gpu_inv(ptr,C->ptr,size,device);
-    return C;
+    return C.release();
 }
 
 cuTensor * cuTensor::pow(float s)
 {
-    cuTensor *C=new cuTensor(shape,device);
+    std::unique_ptr<cuTensor> C(new cuTensor(shape,device));
     gpu_pow(ptr,C->ptr,size,s,device);
-    return C;
+    return C.release();
 }
