@@ -14,7 +14,8 @@ def _cuda_available(module):
 @pytest.fixture(scope="session")
 def ct_module():
     """Return the compiled cuTensor module without touching CUDA."""
-    return pytest.importorskip("cuTensor")
+    import cuTensor
+    return cuTensor
 
 
 @pytest.fixture(scope="session")

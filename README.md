@@ -120,7 +120,10 @@ Main entry points:
 - Factory methods: `from_numpy(array, device=0, name="")`,
   `from_file(filename, device=0, name="")`.
 - Operations: `+`, `-`, `*`, `/`, `**`, unary `-`, `@`, `mm`, `mm_out`,
-  `elementwise_product` (via `*`), `inv` (via `/` scalar/tensor), `pow`.
+  `elementwise_product` (via `*`). The `inv` and `pow` factory methods are
+  not exposed as Python methods; they are only reachable through `/`
+  (division by a tensor inverts that operand, and `scalar / tensor` inverts
+  the tensor) and `**` (power).
 - Transformations: `reshape`, `squeeze`, `unsqueeze`, `permute`, `transpose`,
   `~`, `clone`.
 - Host interop: `to_numpy`, `apply`, `print`, `print_array` (`info`), `str()`,
@@ -150,8 +153,13 @@ Main entry points:
 matmul broadcasting. It contracts a trailing block of `a` with a leading block
 of `b`:
 
-1. Finds the largest trailing block of `a` whose element count equals a
-   leading block of `b` (`match`).
+1. Finds a trailing block of `a` whose element count equals a leading block
+   of `b` (`match`). Trailing blocks of `a` are tried from shortest to
+   longest (starting at the last axis); for each one, leading prefixes of
+   `b` are tried from shortest to longest (always leaving at least one
+   trailing axis in `b`). In ambiguous cases (e.g. dimensions of `1` or
+   repeated products), the shortest trailing block of `a` and the shortest
+   leading prefix of `b` win.
 2. Flattens the remaining leading dimensions of `a` into rows (`m`) and the
    remaining trailing dimensions of `b` into columns (`k`).
 3. Computes the `(m, match) @ (match, k)` product and returns a tensor with
@@ -172,6 +180,10 @@ T.mm(T.from_numpy(A2x3x4), T.from_numpy(B4x5)).shape # (2, 3, 5)
 # a.reshape(20, 15) @ b.reshape(15, 28), result reshaped to (2, 10, 4, 7).
 # This is NOT what numpy.matmul does for those shapes (NumPy rejects them).
 T.mm(T.from_numpy(A2x10x3x5), T.from_numpy(B3x5x4x7)).shape  # (2, 10, 4, 7)
+
+# Ambiguous match: the shortest trailing block of a (6) and the shortest
+# leading prefix of b (6) win -> a_leading (2, 4) + b_trailing (4, 5).
+T.mm(T.from_numpy(A2x4x6), T.from_numpy(B6x4x5)).shape        # (2, 4, 4, 5)
 ```
 
 `mm` and `mm_out` accept transposed operands via `~` (2D only). `mm_out`
@@ -210,8 +222,9 @@ with `numpy.load(..., allow_pickle=False)`:
   non-positive shapes, shape overflows, incompatible broadcasting shapes,
   mismatched shapes for elementwise operations, invalid reshape/permute
   arguments, operations on empty tensors, shape mismatches in `apply`/`mm_out`,
-  aliasing in `mm_out`, invalid CUDA device index, and unsupported files or
-  dtypes in `from_file`.
+  aliasing in `mm_out`, invalid CUDA device index, unsupported dtypes
+  (object/complex/string) or out-of-range dimensions in `from_numpy`, and
+  unsupported files or dtypes in `from_file`.
 - `RuntimeError` (`std::runtime_error` in C++): CUDA/cuBLAS runtime failures,
   such as no CUDA device available, `cudaSetDevice`/`cudaMalloc`/`cudaMemcpy`/
   kernel errors, cuBLAS/cuBLASLt failures (including out-of-memory).

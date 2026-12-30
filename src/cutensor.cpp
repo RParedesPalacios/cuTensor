@@ -1,5 +1,7 @@
 #include <iostream>
 #include <iomanip>
+#include <memory>
+#include <sstream>
 #include <stdexcept>
 #include <vector>
 #include <limits>
@@ -115,10 +117,10 @@ int cuTensor::get_ndim() const
 cuTensor *cuTensor::clone() const
 {
     if (size == 0) msg("error: cannot clone an empty tensor\n");
-    cuTensor *B = new cuTensor(shape, device);
+    std::unique_ptr<cuTensor> B(new cuTensor(shape, device));
     B->name = name;
     gpu_copy_device(device, size, ptr, B->ptr);
-    return B;
+    return B.release();
 }
 
 void cuTensor::fill(float value)
@@ -139,12 +141,14 @@ void cuTensor::info()
     cout << "---- Tensor content ----\n";
     vector<float> ptr2(size);
     gpu_copy_from(device, size, ptr, ptr2.data());
-    cout << name << " : ";
+    std::ostringstream out;
+    out << name << " : ";
     for (size_t i = 0; i < size; i++)
     {
-        cout << fixed << setprecision(4) << ptr2[i] << " ";
-    }   
-    cout << endl << "------------------------\n";
+        out << fixed << setprecision(4) << ptr2[i] << " ";
+    }
+    out << endl << "------------------------\n";
+    cout << out.str();
 }
 
 string shape_to_string(const tshape &shape)

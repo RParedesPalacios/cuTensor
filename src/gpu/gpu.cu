@@ -161,7 +161,7 @@ void gpu_fill(int device, size_t size, float *ptr, float v) {
     LaunchDims dims = compute_launch_dims(size);
 
     fill_<<<dims.grid,dims.block>>>(ptr,v,size);
-    check_cuda(cudaDeviceSynchronize(),"set");
+    check_cuda(cudaDeviceSynchronize(),"gpu_fill");
 }
 
 /////////////////////////////////////////////////////////////////////////////////////////////////
@@ -179,7 +179,7 @@ void gpu_fill_void(int device, size_t size, float *ptr) {
     LaunchDims dims = compute_launch_dims(size);
 
     fill_void_<<<dims.grid,dims.block>>>(ptr,size);
-    check_cuda(cudaDeviceSynchronize(),"set");
+    check_cuda(cudaDeviceSynchronize(),"gpu_fill_void");
 }
 
 

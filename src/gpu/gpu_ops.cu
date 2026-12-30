@@ -142,7 +142,7 @@ static const MatmulConfig& get_matmul_config()
 
 static cublasComputeType_t lt_compute_type(MatmulMode mode)
 {
-#ifdef CUBLAS_COMPUTE_32F_FAST_TF32
+#if CUDART_VERSION >= 11000
     if (mode == MatmulMode::TF32) return CUBLAS_COMPUTE_32F_FAST_TF32;
 #endif
     return CUBLAS_COMPUTE_32F;
@@ -150,7 +150,7 @@ static cublasComputeType_t lt_compute_type(MatmulMode mode)
 
 static cublasMath_t cublas_math_mode(MatmulMode mode)
 {
-#ifdef CUBLAS_TF32_TENSOR_OP_MATH
+#if CUDART_VERSION >= 11000
     if (mode == MatmulMode::TF32) return CUBLAS_TF32_TENSOR_OP_MATH;
 #endif
     return CUBLAS_DEFAULT_MATH;
@@ -237,16 +237,16 @@ static void lt_cleanup_resources() noexcept
             std::lock_guard<std::mutex> lock(lt_cache_mutex[device]);
             for (auto &entry : lt_plan_cache[device]) destroy_lt_plan(entry.second.plan);
             lt_plan_cache[device].clear();
-            if (lt_workspace[device]) {
-                cudaFree(lt_workspace[device]);
-                lt_workspace[device] = nullptr;
-                lt_workspace_bytes[device] = 0;
-            }
-            if (hcublaslt[device] || hcublas[device]) {
-                if (cudaSetDevice(device) == cudaSuccess) {
-                    if (hcublaslt[device]) { cublasLtDestroy(hcublaslt[device]); hcublaslt[device] = nullptr; }
-                    if (hcublas[device]) { cublasDestroy(hcublas[device]); hcublas[device] = nullptr; }
+            const bool has_workspace = lt_workspace[device] != nullptr;
+            const bool has_handles = hcublaslt[device] || hcublas[device];
+            if ((has_workspace || has_handles) && cudaSetDevice(device) == cudaSuccess) {
+                if (lt_workspace[device]) {
+                    cudaFree(lt_workspace[device]);
+                    lt_workspace[device] = nullptr;
+                    lt_workspace_bytes[device] = 0;
                 }
+                if (hcublaslt[device]) { cublasLtDestroy(hcublaslt[device]); hcublaslt[device] = nullptr; }
+                if (hcublas[device]) { cublasDestroy(hcublas[device]); hcublas[device] = nullptr; }
             }
         } catch (...) {
             // Never throw from static destruction.

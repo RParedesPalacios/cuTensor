@@ -64,6 +64,11 @@ class CMakeBuild(build_ext):
         cuda_flags = self._resolve_cuda_flags(ext.sourcedir)
         if cuda_flags:
             cmake_args.append('-DCMAKE_CUDA_FLAGS=' + cuda_flags)
+        try:
+            import pybind11
+            cmake_args.append('-Dpybind11_DIR=' + pybind11.get_cmake_dir())
+        except ImportError:
+            pass
 
         cfg = 'Debug' if self.debug else 'Release'
         cmake_args.append('-DCMAKE_BUILD_TYPE=' + cfg)

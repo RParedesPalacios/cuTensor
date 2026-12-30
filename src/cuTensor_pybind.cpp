@@ -1,3 +1,4 @@
+#include <limits>
 #include <memory>
 #include <stdexcept>
 #include <string>
@@ -70,14 +71,29 @@ static py::array_t<float> to_numpy_impl(cuTensor &self) {
 }
 
 // create tensor from numpy array
-static cuTensor* from_numpy(const py::array_t<float, py::array::c_style | py::array::forcecast>& arr, const int device=0, const string name="") {
-        py::buffer_info buf = arr.request();
-        std::vector<int> shape;
-        for (auto dim : buf.shape) {
-            shape.push_back(static_cast<int>(dim));
+static cuTensor* from_numpy(const py::array& arr, const int device=0, const string name="") {
+    std::string kind = py::str(arr.dtype().attr("kind")).cast<std::string>();
+    if (kind != "f" && kind != "i" && kind != "u" && kind != "b") {
+        throw std::invalid_argument("error: unsupported dtype: expected a real numeric array convertible to float32\n");
+    }
+    py::buffer_info buf = arr.request();
+    if (buf.ndim < 0 || buf.ndim > std::numeric_limits<int>::max()) {
+        throw std::invalid_argument("error: array has too many dimensions\n");
+    }
+    std::vector<int> shape;
+    for (auto dim : buf.shape) {
+        if (dim < 0 || dim > static_cast<py::ssize_t>(std::numeric_limits<int>::max())) {
+            throw std::invalid_argument("error: array dimension exceeds int limits\n");
         }
-        float *ptr = static_cast<float *>(buf.ptr);
-        return new cuTensor(shape, ptr, device, name);
+        shape.push_back(static_cast<int>(dim));
+    }
+    auto arr32 = py::array_t<float, py::array::c_style | py::array::forcecast>::ensure(arr);
+    if (!arr32) {
+        throw std::invalid_argument("error: could not convert array to a contiguous float32 array\n");
+    }
+    py::buffer_info buf32 = arr32.request();
+    float *ptr = static_cast<float *>(buf32.ptr);
+    return new cuTensor(shape, ptr, device, name);
 }
 
 // create a tensor from a numpy array loaded from a file
@@ -163,22 +179,29 @@ PYBIND11_MODULE(cuTensor, m) {
 
         // static
         .def_static("mm", &cuTensor::mult2D,
+            py::arg("a").none(false), py::arg("b").none(false),
             "Matrix multiplication with suffix/prefix contraction.\n\n"
-            "Finds the largest trailing block of 'a' whose element count equals a\n"
-            "leading block of 'b', flattens the remaining leading dimensions of 'a'\n"
-            "into rows (m) and the remaining trailing dimensions of 'b' into columns\n"
-            "(k), computes the product and returns shape\n"
+            "Finds a trailing block of 'a' whose element count equals a leading\n"
+            "prefix of 'b' ('match'), flattens the remaining leading dimensions of\n"
+            "'a' into rows (m) and the remaining trailing dimensions of 'b' into\n"
+            "columns (k), computes the product and returns shape\n"
             "a_leading_shape + b_trailing_shape.\n\n"
+            "Tie-break: trailing blocks of 'a' are tried from shortest to longest\n"
+            "(starting at the last axis) and, for each, leading prefixes of 'b'\n"
+            "from shortest to longest (always leaving at least one trailing axis\n"
+            "in 'b'), so the shortest trailing block of 'a' and the shortest\n"
+            "leading prefix of 'b' win.\n\n"
             "This is NOT NumPy-style batched matmul broadcasting: batch\n"
             "dimensions are flattened into rows, not broadcast.\n\n"
             "Examples:\n"
             "  a=(3,4), b=(4,5) -> (3,5)\\n"
             "  a=(2,10,3,5), b=(3,5,4,7) -> (2,10,4,7)\\n"
+            "  a=(2,4,6), b=(6,4,5) -> (2,4,4,5)\\n"
             "  (trailing (3,5) of a matches leading (3,5) of b, so it is equivalent\n"
             "   to (20,15) @ (15,28) reshaped to (2,10,4,7)\n")
         .def_static("mm_out", [](cuTensor &a, cuTensor &b, cuTensor &out) {
             cuTensor::mult2D_out(&a, &b, &out);
-        }, py::arg("a"), py::arg("b"), py::arg("out"),
+        }, py::arg("a").none(false), py::arg("b").none(false), py::arg("out").none(false),
             "Same semantics as mm(), writing the result into 'out' (shape must match).")
         .def_static("from_numpy", from_numpy, py::arg("array"), py::arg("device")=0, py::arg("name")="",
             "Create a tensor copying data from a numpy array (converted to float32).")

@@ -123,6 +123,23 @@ def test_apply_uses_returned_array(ct):
     np.testing.assert_array_equal(t.to_numpy(), before)
 
 
+def test_apply_with_keyword_arguments(ct):
+    base = np.arange(6, dtype=np.float32).reshape(2, 3)
+    t = ct.cuTensor.from_numpy(base)
+
+    def scale_shift(data, scale=1.0, shift=0.0):
+        return data * scale + shift
+
+    t.apply(scale_shift, scale=2.0, shift=1.0)
+    np.testing.assert_allclose(t.to_numpy(), base * 2.0 + 1.0)
+
+    def add_in_place(data, *, add):
+        data[:] += add
+
+    t.apply(add_in_place, add=0.5)
+    np.testing.assert_allclose(t.to_numpy(), base * 2.0 + 1.5)
+
+
 def test_matmul_matches_numpy(ct):
     a_np = randn((3, 4), 11)
     b_np = randn((4, 5), 12)
@@ -143,6 +160,34 @@ def test_matmul_matches_numpy(ct):
     x = ct.cuTensor.from_numpy(x_np)
     y = ct.cuTensor.from_numpy(y_np)
     assert_matches(ct, x_np @ y_np.T, ct.cuTensor.mm(x, ~y))
+
+
+def test_matmul_documented_4d_suffix_prefix(ct):
+    a_np = randn((2, 10, 3, 5), 22)
+    b_np = randn((3, 5, 4, 7), 23)
+    a = ct.cuTensor.from_numpy(a_np)
+    b = ct.cuTensor.from_numpy(b_np)
+    expected = (a_np.reshape(20, 15) @ b_np.reshape(15, 28)).reshape(2, 10, 4, 7)
+    assert_matches(ct, expected, ct.cuTensor.mm(a, b))
+
+
+def test_matmul_ambiguous_match_prefers_shortest_blocks(ct):
+    # (2,4,6) @ (6,4,5): the shortest trailing block of a (6) and the
+    # shortest leading prefix of b (6) win -> (2,4,4,5).
+    a_np = randn((2, 4, 6), 24)
+    b_np = randn((6, 4, 5), 25)
+    a = ct.cuTensor.from_numpy(a_np)
+    b = ct.cuTensor.from_numpy(b_np)
+    expected = (a_np.reshape(8, 6) @ b_np.reshape(6, 20)).reshape(2, 4, 4, 5)
+    assert_matches(ct, expected, ct.cuTensor.mm(a, b))
+
+    # (2,4,2,3) @ (3,2,5): both 3 and 6 are ambiguous matches; 3 wins.
+    c_np = randn((2, 4, 2, 3), 26)
+    d_np = randn((3, 2, 5), 27)
+    c = ct.cuTensor.from_numpy(c_np)
+    d = ct.cuTensor.from_numpy(d_np)
+    expected2 = (c_np.reshape(16, 3) @ d_np.reshape(3, 10)).reshape(2, 4, 2, 2, 5)
+    assert_matches(ct, expected2, ct.cuTensor.mm(c, d))
 
 
 def test_mm_out(ct):

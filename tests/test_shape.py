@@ -80,6 +80,31 @@ def test_zero_dim_tensor_is_valid_scalar(ct):
     t.fill(3)
 
 
+def test_squeeze_zero_dim_keeps_scalar(ct):
+    t = ct.cuTensor([])
+    t.fill(3)
+    t.squeeze()
+    assert list(t.shape) == []
+    assert t.size == 1
+    np.testing.assert_allclose(t.to_numpy(), np.array(3, dtype=np.float32))
+
+
+def test_from_numpy_numeric_dtypes(ct):
+    ints = np.array([[1, 2], [3, 4]], dtype=np.int64)
+    t = ct.cuTensor.from_numpy(ints)
+    np.testing.assert_array_equal(t.to_numpy(), ints.astype(np.float32))
+    bools = np.array([True, False, True])
+    tb = ct.cuTensor.from_numpy(bools)
+    np.testing.assert_array_equal(tb.to_numpy(), bools.astype(np.float32))
+
+
+def test_constructor_invalid_device(ct):
+    with pytest.raises(ValueError, match="device"):
+        ct.cuTensor([2], device=99)
+    with pytest.raises(ValueError, match="device"):
+        ct.cuTensor([2], device=-1)
+
+
 def test_constructor_invalid_shape(ct):
     with pytest.raises(ValueError):
         ct.cuTensor([2, 0])

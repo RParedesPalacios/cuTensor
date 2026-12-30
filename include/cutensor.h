@@ -29,7 +29,6 @@ class cuTensor {
         int device;
         float *ptr = nullptr;
 
-    // I want to add a new property to the class, the stride of the tensor
     tstrides strides;
     std::string name;
 

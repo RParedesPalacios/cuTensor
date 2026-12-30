@@ -27,7 +27,7 @@ void cuTensor::squeeze()
     {
         if (shape[i] != 1) nshape.push_back(shape[i]);
     }
-    if (nshape.size() == 0) nshape.push_back(1);
+    if (nshape.size() == 0 && ndim > 0) nshape.push_back(1);
     reshape(nshape);
 }
 
@@ -79,6 +79,7 @@ void cuTensor::permute_(tshape perm)
 ///////////////////////////////////////////
 cuTensor * cuTensor::sum(cuTensor *A, cuTensor *B)
 {
+    if (!A || !B) msg("error: null tensor pointer\n");
     if (A->device != B->device) msg("error tensor device mismatch\n");
     if (A->size == 0 || B->size == 0) msg("error: cannot sum an empty tensor\n");
     tshape outshape = cutensor_detail::broadcast_shape(A->shape, B->shape);
@@ -89,6 +90,7 @@ cuTensor * cuTensor::sum(cuTensor *A, cuTensor *B)
 
 cuTensor * cuTensor::sumf(cuTensor *A, float s)
 {
+    if (!A) msg("error: null tensor pointer\n");
     if (A->size == 0) msg("error: cannot operate on an empty tensor\n");
     std::unique_ptr<cuTensor> C(new cuTensor(A->shape,A->device));
     gpu_sumf(A->ptr,C->ptr,A->size,s,A->device);
@@ -115,6 +117,7 @@ void find_match_dims(const tshape &a, const tshape &b, int &apos, int &bpos, int
 
 cuTensor * cuTensor::mult2D(cuTensor *A, cuTensor *B)
 {
+    if (!A || !B) msg("error: null tensor pointer\n");
     if (A->ndim < 2 || B->ndim < 2) msg("error: matrix multiplication requires at least 2 dimensions\n");
     if (A->device != B->device) msg("error tensor device mismatch\n");
     int apos, bpos, match;
@@ -134,6 +137,7 @@ cuTensor * cuTensor::mult2D(cuTensor *A, cuTensor *B)
 
 void cuTensor::mult2D_out(cuTensor *A, cuTensor *B, cuTensor *C)
 {
+    if (!A || !B || !C) msg("error: null tensor pointer\n");
     if (A->ndim < 2 || B->ndim < 2) msg("error: matrix multiplication requires at least 2 dimensions\n");
     if (A->device != B->device || C->device != A->device) msg("error tensor device mismatch\n");
     int apos, bpos, match;
@@ -153,6 +157,7 @@ void cuTensor::mult2D_out(cuTensor *A, cuTensor *B, cuTensor *C)
 
 cuTensor * cuTensor::mult(cuTensor *A, float s)
 {
+    if (!A) msg("error: null tensor pointer\n");
     if (A->size == 0) msg("error: cannot operate on an empty tensor\n");
     std::unique_ptr<cuTensor> C(new cuTensor(A->shape,A->device));
     gpu_mult(A->ptr,C->ptr,A->size,s,A->device);
@@ -161,6 +166,7 @@ cuTensor * cuTensor::mult(cuTensor *A, float s)
 
 cuTensor * cuTensor::elementwise_product(cuTensor *A, cuTensor *B)
 {
+    if (!A || !B) msg("error: null tensor pointer\n");
     if (A->device!=B->device) msg("error tensor device mismatch\n");
     if (A->size == 0 || B->size == 0) msg("error: cannot operate on an empty tensor\n");
     // Elementwise operations require identical shapes (no broadcasting);

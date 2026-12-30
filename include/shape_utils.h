@@ -77,7 +77,7 @@ inline tshape infer_reshape_shape(size_t old_size, const tshape &requested)
     }
 
     if (neg_index != -1) {
-        if (newsize == 0 || old_size % newsize != 0)
+        if (old_size % newsize != 0)
             throw std::invalid_argument("error: size mismatch. cannot reshape tensor\n");
         if (old_size / newsize > static_cast<size_t>(std::numeric_limits<int>::max()))
             throw std::invalid_argument("error: inferred shape exceeds dimension limits\n");
