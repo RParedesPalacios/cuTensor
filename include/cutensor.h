@@ -3,14 +3,8 @@
 #include <string>
 #include <iostream>
 #include <vector>
+#include "shape_utils.h"
 #include "gpu.h"
-#include <pybind11/pybind11.h>
-#include <pybind11/stl.h>
-#include <pybind11/numpy.h>
-
-namespace py = pybind11;
-typedef std::vector<int> tshape;
-typedef std::vector<size_t> tstrides;
 
 void msg(const char *s);
 
@@ -22,6 +16,10 @@ void msg(const char *s);
 // pow, ...) return owning raw pointers; pybind11 takes ownership of them when
 // they cross into Python. A default-constructed cuTensor() is an empty tensor
 // (size == 0, ptr == nullptr); operations needing data reject it with an error.
+//
+// This header is pure C++ (no pybind11 dependency). The Python-specific
+// helpers (apply, to_numpy, from_numpy, from_file) live in
+// src/cuTensor_pybind.cpp.
 class cuTensor {
     
     private:
@@ -33,10 +31,9 @@ class cuTensor {
 
     // I want to add a new property to the class, the stride of the tensor
     tstrides strides;
+    std::string name;
 
     public:
-        std::string name;
-
         cuTensor();
         cuTensor(const tshape &s, const int dev, const std::string n);
         cuTensor(const tshape &shape);
@@ -54,24 +51,24 @@ class cuTensor {
         cuTensor& operator=(cuTensor&& other) noexcept;
 
     // Methods
-    int get_ndim();
+    int get_ndim() const;
     cuTensor *clone() const;
     void fill();
     void fill(float value);
     void info();
     void print();
-    std::string tostr();
+    std::string tostr() const;
     void reshape(const tshape &newshape);
     void squeeze();
     void unsqueeze(int axis);
     const tshape& getShape() const;
-    const int getDim() const;
-    const int getDevice() const;
+    int getDim() const;
+    int getDevice() const;
     size_t getSize() const;
     const tstrides& getStride() const;    
-    const std::string getName() const;
-    void apply(py::function func, py::args args, py::kwargs kwargs);
-    py::array_t<float> to_numpy();
+    const std::string& getName() const;
+    void setName(const std::string &n);
+    float* getPtr() const;
 
     //OPS
     static cuTensor *sum(cuTensor *A, cuTensor *B);
@@ -87,5 +84,4 @@ class cuTensor {
     void permute_(tshape perm);
     cuTensor* permute(tshape perm);
 };
-
 

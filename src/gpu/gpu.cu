@@ -29,6 +29,16 @@ void check_cublas(cublasStatus_t status, const char *f)
         throw std::runtime_error(text);
     }
 }
+
+void set_device_or_throw(int dev, const char *where)
+{
+    if (dev < 0 || dev >= 64) {
+        std::string text = "error: invalid CUDA device " + std::to_string(dev) + " in " + std::string(where);
+        throw std::invalid_argument(text);
+    }
+    check_cuda(cudaSetDevice(dev), where);
+}
+
 void hw_info()
 {
     int nDevices = 0;
@@ -80,20 +90,34 @@ float* gpu_create_tensor(int dev,size_t size)
 {
     static std::once_flag init_flag;
     std::call_once(init_flag, gpu_init);
-    float* devicePointer;
-    if (dev < 0 || dev >= 64 || cudaSetDevice(dev)!=cudaSuccess)
+    if (dev < 0 || dev >= 64)
     {
-        std::string text = "error setting device "+std::to_string(dev)+" in gpu_create_tensor | (gpu_create_tensor)";
-        throw std::runtime_error(text);
+        std::string text = "error: invalid CUDA device " + std::to_string(dev) + " in gpu_create_tensor";
+        throw std::invalid_argument(text);
     }
-    check_cuda(cudaMalloc((void**)&devicePointer,size*sizeof(float)),"create_tensor");
+    float* devicePointer = nullptr;
+    check_cuda(cudaSetDevice(dev), "gpu_create_tensor_set_device");
+    check_cuda(cudaMalloc(reinterpret_cast<void**>(&devicePointer), size*sizeof(float)),"create_tensor");
     return devicePointer;
 }
 
-void gpu_delete_tensor(int dev, float* p)
+// Never throws: called from noexcept destructors and move assignment.
+void gpu_delete_tensor(int dev, float* p) noexcept
 {
-    check_cuda(cudaSetDevice(dev),"delete_tensor_set_device");
-    check_cuda(cudaFree(p),"delete_tensor");
+    if (p == nullptr) return;
+    if (dev < 0 || dev >= 64) {
+        fprintf(stderr, "[cuTensor][gpu_delete_tensor] invalid CUDA device %d\n", dev);
+        return;
+    }
+    cudaError_t err = cudaSetDevice(dev);
+    if (err != cudaSuccess) {
+        fprintf(stderr, "[cuTensor][gpu_delete_tensor] cudaSetDevice(%d) failed: %s\n", dev, cudaGetErrorString(err));
+        return;
+    }
+    err = cudaFree(p);
+    if (err != cudaSuccess) {
+        fprintf(stderr, "[cuTensor][gpu_delete_tensor] cudaFree failed: %s\n", cudaGetErrorString(err));
+    }
 }
 
 /////////////////////////////////////////////////////////////////////////////////////////////////
@@ -103,14 +127,14 @@ void gpu_copy_from(int device, size_t size, float *ptr, float *cpu_ptr)
 {
     // Empty tensors own no buffer: never call cudaMemcpy with null pointers.
     if (size == 0) return;
-    cudaSetDevice(device);
+    set_device_or_throw(device, "gpu_copy_from_set_device");
     check_cuda(cudaMemcpy(cpu_ptr,ptr,size*sizeof(float),cudaMemcpyDeviceToHost),"gpu_copy");
 }
 
 void gpu_copy_to(int device, size_t size, float *cpu_ptr, float *ptr)
 {
     if (size == 0) return;
-    cudaSetDevice(device);
+    set_device_or_throw(device, "gpu_copy_to_set_device");
     //copy to device
     check_cuda(cudaMemcpy(ptr,cpu_ptr,size*sizeof(float),cudaMemcpyHostToDevice),"gpu_copy");
 }
@@ -118,7 +142,7 @@ void gpu_copy_to(int device, size_t size, float *cpu_ptr, float *ptr)
 void gpu_copy_device(int device, size_t size, float *src, float *dst)
 {
     if (size == 0) return;
-    cudaSetDevice(device);
+    set_device_or_throw(device, "gpu_copy_device_set_device");
     check_cuda(cudaMemcpy(dst, src, size * sizeof(float), cudaMemcpyDeviceToDevice), "gpu_copy_device");
 }
 
@@ -132,11 +156,11 @@ __global__ void fill_(float* a, float v, size_t size){
     }
 }
 void gpu_fill(int device, size_t size, float *ptr, float v) {
-    cudaSetDevice(device);
+    set_device_or_throw(device, "gpu_fill_set_device");
 
-    setDims(size);
+    LaunchDims dims = compute_launch_dims(size);
 
-    fill_<<<dimGrid,dimBlock>>>(ptr,v,size);
+    fill_<<<dims.grid,dims.block>>>(ptr,v,size);
     check_cuda(cudaDeviceSynchronize(),"set");
 }
 
@@ -150,11 +174,11 @@ __global__ void fill_void_(float* a, size_t size){
     }
 }
 void gpu_fill_void(int device, size_t size, float *ptr) {
-    cudaSetDevice(device);
+    set_device_or_throw(device, "gpu_fill_void_set_device");
 
-    setDims(size);
+    LaunchDims dims = compute_launch_dims(size);
 
-    fill_void_<<<dimGrid,dimBlock>>>(ptr,size);
+    fill_void_<<<dims.grid,dims.block>>>(ptr,size);
     check_cuda(cudaDeviceSynchronize(),"set");
 }
 
@@ -181,8 +205,8 @@ __global__ void fill_strides_(float* a, float *b, int dim, size_t *strides,size_
 void gpu_permute_(int device, size_t size, int dim, size_t *strides, size_t *nstrides,int *perm, float *ptr)
 {
     if (size == 0 || dim <= 0) return;
-    check_cuda(cudaSetDevice(device), "gpu_contiguous_set_device");
-    setDims(size);
+    set_device_or_throw(device, "gpu_permute_set_device");
+    LaunchDims dims = compute_launch_dims(size);
     // Host defines nshape[i] = shape[perm[i]] (numpy/torch convention), so new
     // axis j contains old axis i with j == inv[i]. Passing the inverse
     // permutation to the kernel keeps cyclic permutations (e.g. [2,0,1]) correct.
@@ -199,7 +223,7 @@ void gpu_permute_(int device, size_t size, int dim, size_t *strides, size_t *nst
     check_cuda(cudaMemcpy(old_strides.ptr, strides, dim * sizeof(size_t), cudaMemcpyHostToDevice), "gpu_contiguous");
     check_cuda(cudaMemcpy(new_strides.ptr, nstrides, dim * sizeof(size_t), cudaMemcpyHostToDevice), "gpu_contiguous");
     check_cuda(cudaMemcpy(permutation.ptr, inv.data(), dim * sizeof(int), cudaMemcpyHostToDevice), "gpu_contiguous");
-    fill_strides_<<<dimGrid,dimBlock>>>(ptr, static_cast<float *>(output.ptr), dim,
+    fill_strides_<<<dims.grid,dims.block>>>(ptr, static_cast<float *>(output.ptr), dim,
         static_cast<size_t *>(old_strides.ptr), static_cast<size_t *>(new_strides.ptr),
         static_cast<int *>(permutation.ptr), size);
     check_cuda(cudaDeviceSynchronize(), "gpu_contiguous");

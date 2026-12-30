@@ -24,3 +24,12 @@ def transform2(data,size):
 b.apply(transform2,b.size) 
 b.print_array()
 
+
+# if the function returns an array, that array becomes the new tensor content
+# (the returned shape must match the tensor shape):
+def transform3(data):
+    return data + 10
+
+b.apply(transform3)
+b.print_array()
+

@@ -1,0 +1,39 @@
+[build-system]
+requires = ["setuptools>=64", "wheel"]
+build-backend = "setuptools.build_meta"
+
+[project]
+name = "cuTensor"
+dynamic = ["version"]
+description = "Python bindings for the cuTensor C++/CUDA tensor library"
+readme = "README.md"
+requires-python = ">=3.8"
+license = { text = "MIT" }
+authors = [
+    { name = "Roberto Paredes" },
+]
+dependencies = [
+    "numpy",
+]
+classifiers = [
+    "Development Status :: 4 - Beta",
+    "License :: OSI Approved :: MIT License",
+    "Programming Language :: C++",
+    "Programming Language :: Python :: 3",
+    "Operating System :: POSIX :: Linux",
+]
+
+[tool.setuptools]
+# The project ships a single compiled extension module and no Python packages.
+packages = []
+
+[tool.pytest.ini_options]
+testpaths = ["tests"]
+markers = [
+    "gpu: test requires a CUDA-capable GPU (skipped automatically when unavailable)",
+]
+
+[tool.ruff]
+line-length = 120
+target-version = "py38"
+extend-exclude = ["build", "compat"]

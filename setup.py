@@ -1,15 +1,39 @@
-from setuptools import setup, Extension
+from setuptools import Extension, setup
 from setuptools.command.build_ext import build_ext
-import subprocess
+
 import os
 import platform
-import shutil
 import re
+import shutil
+import subprocess
+
+
+def _read_version():
+    version_file = os.path.join(os.path.dirname(os.path.abspath(__file__)), 'include', 'version.h')
+    with open(version_file, encoding='utf-8') as fh:
+        match = re.search(r'^#define CUTENSOR_VERSION "([^"]+)"', fh.read(), re.MULTILINE)
+    if not match:
+        raise RuntimeError('Could not find CUTENSOR_VERSION in include/version.h')
+    return match.group(1)
+
+
+def _cmake_version():
+    """Return the installed CMake version as a tuple, or None if unknown."""
+    try:
+        out = subprocess.check_output(['cmake', '--version'], text=True)
+    except (OSError, subprocess.CalledProcessError):
+        return None
+    match = re.search(r'cmake version (\d+)\.(\d+)(?:\.(\d+))?', out)
+    if not match:
+        return None
+    return tuple(int(part or 0) for part in match.groups())
+
 
 class CMakeExtension(Extension):
     def __init__(self, name, sourcedir=''):
         Extension.__init__(self, name, sources=[])
         self.sourcedir = os.path.abspath(sourcedir)
+
 
 class CMakeBuild(build_ext):
     def run(self):
@@ -17,8 +41,16 @@ class CMakeBuild(build_ext):
             self.build_extension(ext)
 
     def build_extension(self, ext):
-        extdir = os.path.abspath(os.path.dirname(self.get_ext_fullpath(ext.name)))
+        fullpath = self.get_ext_fullpath(ext.name)
+        extdir = os.path.abspath(os.path.dirname(fullpath))
+        ext_filename = os.path.basename(fullpath)
+        # CMake appends the platform suffix (.so) to OUTPUT_NAME. Passing the
+        # setuptools extension file name (e.g. cuTensor.cpython-312-x86_64-
+        # linux-gnu) makes build_ext/bdist_wheel find the module where
+        # setuptools expects it, and keeps build_ext --inplace importable.
+        output_name = ext_filename[:-3] if ext_filename.endswith('.so') else ext.name
         cmake_args = ['-DCMAKE_LIBRARY_OUTPUT_DIRECTORY=' + extdir,
+                      '-DCUTENSOR_OUTPUT_NAME=' + output_name,
                       '-DPython_EXECUTABLE=' + os.sys.executable]
         cuda_compiler = self._resolve_cuda_compiler()
         if cuda_compiler:
@@ -37,8 +69,7 @@ class CMakeBuild(build_ext):
         cmake_args.append('-DCMAKE_BUILD_TYPE=' + cfg)
         build_args = ['--config', cfg]
 
-        if not os.path.exists(self.build_temp):
-            os.makedirs(self.build_temp)
+        os.makedirs(self.build_temp, exist_ok=True)
 
         subprocess.check_call(['cmake', ext.sourcedir] + cmake_args, cwd=self.build_temp)
         subprocess.check_call(['cmake', '--build', '.', '--target', ext.name] + build_args, cwd=self.build_temp)
@@ -76,8 +107,13 @@ class CMakeBuild(build_ext):
 
         # CUDA 13 dropped support for very old SM targets (e.g. sm_52),
         # while CMake compiler probing can still try them if unspecified.
+        # 'native' needs CMake >= 3.24; fall back to 'all-major' (CMake >= 3.23).
         if platform.system() == 'Linux' and platform.machine() in ('aarch64', 'arm64'):
-            return 'native'
+            version = _cmake_version()
+            if version is not None and version >= (3, 24):
+                return 'native'
+            if version is not None and version >= (3, 23):
+                return 'all-major'
 
         return None
 
@@ -91,22 +127,12 @@ class CMakeBuild(build_ext):
                 return '-I' + compat_include
         return None
 
+
+# Project metadata lives in pyproject.toml; only the dynamic version and the
+# CMake-driven build configuration are provided here.
 setup(
-    name='cuTensor',
-    version=re.search(r'^#define CUTENSOR_VERSION "([^"]+)"',
-                      open(os.path.join(os.path.dirname(__file__), 'include', 'version.h'), encoding='utf-8').read(),
-                      re.MULTILINE).group(1),
-    author='Roberto Paredes',
-    description='Python bindings for cuTensor C++/CUDA library',
-    long_description='',
+    version=_read_version(),
     ext_modules=[CMakeExtension('cuTensor', '.')],
     cmdclass=dict(build_ext=CMakeBuild),
     zip_safe=False,
-    classifiers=[
-        'Development Status :: 4 - Beta',
-        'License :: OSI Approved :: MIT License',
-        'Programming Language :: Python :: 3',
-        'Programming Language :: C++',
-        'Operating System :: POSIX :: Linux',
-    ],
 )

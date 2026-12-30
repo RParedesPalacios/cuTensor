@@ -14,19 +14,13 @@ static_assert(!std::is_copy_assignable<cuTensor>::value, "cuTensor must not be c
 static_assert(std::is_move_constructible<cuTensor>::value, "cuTensor must be move constructible");
 static_assert(std::is_move_assignable<cuTensor>::value, "cuTensor must be move assignable");
 
+// User-input validation errors: std::invalid_argument maps to ValueError in
+// Python. CUDA/cuBLAS failures throw std::runtime_error (RuntimeError).
 void msg(const char *s)
 {
-    throw std::runtime_error(s);
+    throw std::invalid_argument(s);
 }
 
-void print_shape(const tshape &shape)
-{
-    for (int i = 0; i < shape.size(); i++)
-    {
-        cout << shape[i] << " ";
-    }
-    cout << endl;
-}
 ////////////////////////////////////////
 // Constructor and Destructor
 ////////////////////////////////////////
@@ -41,29 +35,14 @@ cuTensor::cuTensor()
 }
 cuTensor::cuTensor(const tshape &s, const int dev, const string n)
 {
-    ndim = s.size();
+    ndim = static_cast<unsigned int>(s.size());
     shape = s;
     device = dev;
     name = n;
 
-    size = 1;
-    for (int i = static_cast<int>(ndim) - 1; i >= 0; i--) {
-        if (shape[i] <= 0) msg("error: shape values must be positive");
-        if (size > std::numeric_limits<size_t>::max() / static_cast<size_t>(shape[i])) msg("error: tensor size overflow");
-        size *= static_cast<size_t>(shape[i]);
-    }
+    size = cutensor_detail::checked_shape_size(shape);
+    strides = cutensor_detail::contiguous_strides(shape);
 
-    // initialize strides for contiguous layout
-    strides.clear();
-    if (ndim > 0) {
-        strides.resize(ndim);
-        strides[ndim - 1] = 1;
-        for (int i = static_cast<int>(ndim) - 2; i >= 0; i--) {
-            strides[i] = strides[i + 1] * shape[i + 1];
-        }
-    }
-
-    if (size > std::numeric_limits<size_t>::max() / sizeof(float)) msg("error: tensor byte size overflow");
     ptr = gpu_create_tensor(device, size);
 }
 
@@ -78,7 +57,7 @@ cuTensor::cuTensor(const tshape &shape, float *cpu_ptr, const int dev, const str
 cuTensor::~cuTensor() noexcept
 {
     if (ptr != nullptr) {
-        try { gpu_delete_tensor(device, ptr); } catch (...) { }
+        gpu_delete_tensor(device, ptr);
     }
 }
 
@@ -105,7 +84,7 @@ cuTensor& cuTensor::operator=(cuTensor&& other) noexcept
 {
     if (this != &other) {
         if (ptr != nullptr) {
-            try { gpu_delete_tensor(device, ptr); } catch (...) { }
+            gpu_delete_tensor(device, ptr);
         }
         ndim = other.ndim;
         size = other.size;
@@ -128,8 +107,9 @@ cuTensor& cuTensor::operator=(cuTensor&& other) noexcept
 ////////////////////////////////////////
 // Methods
 ////////////////////////////////////////
-int cuTensor::get_ndim() {
-    return ndim;
+int cuTensor::get_ndim() const
+{
+    return static_cast<int>(ndim);
 }
 
 cuTensor *cuTensor::clone() const
@@ -152,18 +132,7 @@ void cuTensor::fill()
 
 void cuTensor::print()
 {
-    cout << "------------------------\n";
-    cout << "Tensor name: " << name << endl;
-    cout << "Tensor in device: GPU " << device << endl;    
-    
-    cout << "Tensor shape: ";
-    for (int i = 0; i < shape.size(); i++)
-    {
-        cout << shape[i] << " ";
-    }
-    cout << endl;
-    cout << "Tensor size: " << size << endl;
-    cout << "------------------------\n";
+    cout << tostr();
 }
 void cuTensor::info()
 {
@@ -188,7 +157,7 @@ string shape_to_string(const tshape &shape)
     return str;
 }
 
-string cuTensor::tostr()
+string cuTensor::tostr() const
 {
     string str = ""; 
     str = str + "------------------------\n";
@@ -209,11 +178,11 @@ const tstrides& cuTensor::getStride() const
 {
     return strides;
 }
-const int cuTensor::getDim() const 
+int cuTensor::getDim() const
 {
-    return ndim;
+    return static_cast<int>(ndim);
 }
-const int cuTensor::getDevice() const 
+int cuTensor::getDevice() const
 {
     return device;
 }
@@ -221,7 +190,15 @@ size_t cuTensor::getSize() const
 {
     return size;
 }
-const string cuTensor::getName() const 
+const string& cuTensor::getName() const
 {
     return name;
+}
+void cuTensor::setName(const string &n)
+{
+    name = n;
+}
+float* cuTensor::getPtr() const
+{
+    return ptr;
 }

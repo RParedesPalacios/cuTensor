@@ -7,9 +7,11 @@ on:
 
 jobs:
   build-and-test:
-    # CPU-only GitHub-hosted runner: compiles the extension and runs the
-    # test-suite. GPU tests are skipped automatically when no CUDA device
-    # is present (see tests/conftest.py).
+    # CPU-only GitHub-hosted runner: compiles the extension, runs the CPU
+    # test-suite, builds a wheel and checks that the wheel installs and
+    # imports in a clean virtual environment. GPU tests are marked with
+    # @pytest.mark.gpu and skipped automatically when no CUDA device is
+    # present (see tests/conftest.py).
     runs-on: ubuntu-24.04
     steps:
       - uses: actions/checkout@v4
@@ -25,13 +27,31 @@ jobs:
           sudo apt-get install -y cmake g++ pybind11-dev python3-dev nvidia-cuda-toolkit
 
       - name: Install Python dependencies
-        run: python -m pip install --upgrade pip numpy pytest
+        run: python -m pip install --upgrade pip build wheel numpy pytest
+
+      - name: Check Python syntax
+        run: python -m compileall -q setup.py tests examples benchmark
 
       - name: Build extension
         run: python setup.py build_ext --inplace
 
-      - name: Run tests
+      - name: Run CPU tests
+        run: python -m pytest tests/ -v -m "not gpu"
+
+      - name: Run full test-suite
+        # GPU tests are skipped automatically on this CPU-only runner.
         run: python -m pytest tests/ -v
+
+      - name: Build wheel
+        run: python -m pip wheel . --no-deps -w wheelhouse
+
+      - name: Install wheel in clean venv and import
+        run: |
+          python -m venv /tmp/cutensor-venv
+          /tmp/cutensor-venv/bin/python -m pip install --upgrade pip
+          /tmp/cutensor-venv/bin/python -m pip install numpy pytest wheelhouse/cuTensor-*.whl
+          /tmp/cutensor-venv/bin/python -c "import cuTensor; print(cuTensor.__version__)"
+          /tmp/cutensor-venv/bin/python -m pytest tests/ -v -m "not gpu"
 
   # To run the GPU tests in CI, register a self-hosted runner with a CUDA GPU
   # (labels: self-hosted, linux, gpu) and enable the job below.
@@ -39,5 +59,9 @@ jobs:
   #   runs-on: [self-hosted, linux, gpu]
   #   steps:
   #     - uses: actions/checkout@v4
-  #     - run: python setup.py build_ext --inplace
-  #     - run: python -m pytest tests/ -v
+  #     - name: Install Python dependencies
+  #       run: python -m pip install --upgrade pip numpy pytest
+  #     - name: Build extension
+  #       run: python setup.py build_ext --inplace
+  #     - name: Run full test-suite (including GPU tests)
+  #       run: python -m pytest tests/ -v

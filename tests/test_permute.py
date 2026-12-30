@@ -2,6 +2,8 @@
 import numpy as np
 import pytest
 
+pytestmark = pytest.mark.gpu
+
 
 def test_permute_cyclic_regression_c1(ct):
     base = np.arange(24, dtype=np.float32).reshape(2, 3, 4)
@@ -63,6 +65,6 @@ def test_transpose_requires_2d(ct):
 def test_permute_validation_errors(ct):
     t = ct.cuTensor([2, 3, 4])
     for bad in ([0, 1], [0, 1, 3], [0, 0, 1], [0, 1, -1]):
-        with pytest.raises(RuntimeError):
+        with pytest.raises(ValueError):
             t.permute(bad)
     assert list(t.shape) == [2, 3, 4]

@@ -1,0 +1,13 @@
+include CMakeLists.txt
+include pyproject.toml
+include README.md
+include LICENSE
+include requirements-dev.txt
+include include/version.h
+recursive-include include *.h
+recursive-include src *.cpp *.cu
+recursive-include compat *.h
+recursive-include tests *.py
+recursive-include examples *.py
+recursive-include benchmark *.py *.md
+global-exclude __pycache__ *.py[cod]

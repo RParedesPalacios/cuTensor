@@ -4,7 +4,13 @@ examples/basic/run
 compile.sh
 token.txt
 cuTensor.so
+cuTensor*.so
 cuTensor.egg-info/*
+*.egg-info/
+dist/
+wheelhouse/
 __pycache__/
 *.pyc
 .pytest_cache/
+.ruff_cache/
+.venv/

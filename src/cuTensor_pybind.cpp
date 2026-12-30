@@ -1,9 +1,14 @@
 #include <memory>
 #include <stdexcept>
+#include <string>
+#include <vector>
+
 #include <pybind11/pybind11.h>
 #include <pybind11/stl.h>
 #include <pybind11/numpy.h>
-#include "cutensor.h" 
+
+#include "cutensor.h"
+
 namespace py = pybind11;
 using std::string;
 
@@ -18,24 +23,50 @@ static std::vector<py::ssize_t> to_py_shape(const tshape &shape) {
     return py_shape;
 }
 
+// Python binding helpers live in this file so that include/cutensor.h stays a
+// pure C++ header without pybind11 dependencies.
 
-// To apply a python function to the tensor.
-void cuTensor::apply(py::function func, py::args args, py::kwargs kwargs) {
-        if (size == 0) throw std::runtime_error("error: cannot apply a function to an empty tensor\n");
-        py::array_t<float> data_array(to_py_shape(shape));
-        gpu_copy_from(device, size, ptr, static_cast<float *>(data_array.mutable_data()));
+// Apply a Python function to the tensor contents on the host.
+// - If `func` returns None, the array it mutated in place is copied back.
+// - If `func` returns an array-like object, that result becomes the new tensor
+//   content (it is converted to a contiguous float32 array and its shape must
+//   match the tensor shape).
+static void apply_impl(cuTensor &self, py::function func, py::args args, py::kwargs kwargs) {
+    if (self.getSize() == 0) throw std::invalid_argument("error: cannot apply a function to an empty tensor\n");
+    py::array_t<float> data_array(to_py_shape(self.getShape()));
+    gpu_copy_from(self.getDevice(), self.getSize(), self.getPtr(), static_cast<float *>(data_array.mutable_data()));
 
-        // Call the provided function on the CPU data
-        func(data_array, *args, **kwargs);   
+    py::object result = func(data_array, *args, **kwargs);
+    if (result.is_none()) {
+        // In-place path: the function mutated `data_array` in place.
+        gpu_copy_to(self.getDevice(), self.getSize(), static_cast<float *>(data_array.mutable_data()), self.getPtr());
+        return;
+    }
 
-        gpu_copy_to(device, size, (float *)data_array.mutable_data(), ptr);
+    if (!py::isinstance<py::array>(result) && !py::hasattr(result, "__array__")) {
+        throw std::invalid_argument("error: apply function must return None or a numpy-compatible array\n");
+    }
+    auto returned = py::array_t<float, py::array::c_style | py::array::forcecast>::ensure(result);
+    if (!returned) {
+        throw std::invalid_argument("error: apply function must return None or a numpy-compatible array\n");
+    }
+    const auto &shape = self.getShape();
+    if (returned.ndim() != static_cast<py::ssize_t>(shape.size())) {
+        throw std::invalid_argument("error: shape mismatch. apply function must return an array with the tensor shape\n");
+    }
+    for (size_t i = 0; i < shape.size(); ++i) {
+        if (returned.shape()[i] != static_cast<py::ssize_t>(shape[i])) {
+            throw std::invalid_argument("error: shape mismatch. apply function must return an array with the tensor shape\n");
+        }
+    }
+    gpu_copy_to(self.getDevice(), self.getSize(), static_cast<float *>(returned.mutable_data()), self.getPtr());
 }
 
- py::array_t<float>cuTensor::to_numpy() {
-        if (size == 0) throw std::runtime_error("error: cannot convert an empty tensor to numpy\n");
-        py::array_t<float> data_array(to_py_shape(shape));
-        gpu_copy_from(device, size, ptr, static_cast<float *>(data_array.mutable_data()));
-        return data_array;
+static py::array_t<float> to_numpy_impl(cuTensor &self) {
+    if (self.getSize() == 0) throw std::invalid_argument("error: cannot convert an empty tensor to numpy\n");
+    py::array_t<float> data_array(to_py_shape(self.getShape()));
+    gpu_copy_from(self.getDevice(), self.getSize(), self.getPtr(), static_cast<float *>(data_array.mutable_data()));
+    return data_array;
 }
 
 // create tensor from numpy array
@@ -50,14 +81,60 @@ static cuTensor* from_numpy(const py::array_t<float, py::array::c_style | py::ar
 }
 
 // create a tensor from a numpy array loaded from a file
+// The file must contain a single .npy ndarray of a real numeric dtype
+// (float16/float32/float64, integers or bool); it is converted to a contiguous
+// float32 array. Pickled/object arrays and .npz archives are rejected.
 static cuTensor* from_file(const string filename, const int device=0, const string name="") {
-    py::array_t<float> arr = py::reinterpret_borrow<py::array_t<float>>(py::module::import("numpy").attr("load")(filename));
-    return from_numpy(arr, device, name);
+    py::module_ np = py::module_::import("numpy");
+    py::object loaded;
+    try {
+        py::object np_load = np.attr("load");
+        py::tuple load_args = py::make_tuple(py::str(filename));
+        py::dict load_kwargs;
+        load_kwargs["allow_pickle"] = py::bool_(false);
+        loaded = py::reinterpret_steal<py::object>(
+            PyObject_Call(np_load.ptr(), load_args.ptr(), load_kwargs.ptr()));
+        if (!loaded) throw py::error_already_set();
+    } catch (py::error_already_set &err) {
+        throw std::invalid_argument("error: failed to load numpy file '" + filename + "': " + std::string(err.what()));
+    }
+    if (!py::isinstance<py::array>(loaded)) {
+        throw std::invalid_argument("error: file '" + filename + "' does not contain a single numpy ndarray (npz archives are not supported)\n");
+    }
+    py::array arr = py::reinterpret_borrow<py::array>(loaded);
+    std::string kind = py::str(arr.dtype().attr("kind")).cast<std::string>();
+    if (kind != "f" && kind != "i" && kind != "u" && kind != "b") {
+        throw std::invalid_argument("error: unsupported dtype in '" + filename + "': expected a real numeric array convertible to float32\n");
+    }
+    auto arr32 = py::array_t<float, py::array::c_style | py::array::forcecast>::ensure(arr);
+    if (!arr32) {
+        throw std::invalid_argument("error: could not convert '" + filename + "' to a contiguous float32 array\n");
+    }
+    return from_numpy(arr32, device, name);
 }
 
 PYBIND11_MODULE(cuTensor, m) {  
     m.def("hw_info", &hw_info);
     m.attr("__version__") = CUTENSOR_VERSION;
+
+    // CPU-only validation helpers (used by the test-suite and by the core
+    // library); they throw ValueError on invalid input and never touch CUDA.
+    m.def("_validate_shape", [](const tshape &shape) {
+        return cutensor_detail::checked_shape_size(shape);
+    }, py::arg("shape"));
+    m.def("_contiguous_strides", [](const tshape &shape) {
+        return cutensor_detail::contiguous_strides(shape);
+    }, py::arg("shape"));
+    m.def("_broadcast_shapes", [](const tshape &a, const tshape &b) {
+        return cutensor_detail::broadcast_shape(a, b);
+    }, py::arg("a"), py::arg("b"));
+    m.def("_infer_reshape_shape", [](const tshape &old_shape, const tshape &new_shape) {
+        size_t old_size = cutensor_detail::checked_shape_size(old_shape);
+        return cutensor_detail::infer_reshape_shape(old_size, new_shape);
+    }, py::arg("old_shape"), py::arg("new_shape"));
+    m.def("_validate_permutation", [](const tshape &shape, const tshape &perm) {
+        cutensor_detail::validate_permutation(shape, perm);
+    }, py::arg("shape"), py::arg("perm"));
     
     py::class_<cuTensor>(m, "cuTensor")
         .def(py::init<>())
@@ -74,28 +151,53 @@ PYBIND11_MODULE(cuTensor, m) {
         .def("squeeze", &cuTensor::squeeze)       
         .def("unsqueeze", &cuTensor::unsqueeze)
         .def("permute", &cuTensor::permute)
-        .def("apply", &cuTensor::apply)
-        .def("to_numpy", &cuTensor::to_numpy)
+        .def("apply", &apply_impl,
+            "Apply a Python function to the tensor contents on the host.\n\n"
+            "The tensor data is copied to a temporary numpy float32 array, the\n"
+            "function is called with that array, and the result is copied back:\n"
+            "- if the function returns None, the (possibly mutated) array is used;\n"
+            "- if it returns an array-like value, that value becomes the new tensor\n"
+            "  content (must have the tensor shape; converted to float32).")
+        .def("to_numpy", &to_numpy_impl,
+            "Return a copy of the tensor contents as a numpy float32 array.")
 
         // static
-        .def_static("mm", &cuTensor::mult2D)
+        .def_static("mm", &cuTensor::mult2D,
+            "Matrix multiplication with suffix/prefix contraction.\n\n"
+            "Finds the largest trailing block of 'a' whose element count equals a\n"
+            "leading block of 'b', flattens the remaining leading dimensions of 'a'\n"
+            "into rows (m) and the remaining trailing dimensions of 'b' into columns\n"
+            "(k), computes the product and returns shape\n"
+            "a_leading_shape + b_trailing_shape.\n\n"
+            "This is NOT NumPy-style batched matmul broadcasting: batch\n"
+            "dimensions are flattened into rows, not broadcast.\n\n"
+            "Examples:\n"
+            "  a=(3,4), b=(4,5) -> (3,5)\\n"
+            "  a=(2,10,3,5), b=(3,5,4,7) -> (2,10,4,7)\\n"
+            "  (trailing (3,5) of a matches leading (3,5) of b, so it is equivalent\n"
+            "   to (20,15) @ (15,28) reshaped to (2,10,4,7)\n")
         .def_static("mm_out", [](cuTensor &a, cuTensor &b, cuTensor &out) {
             cuTensor::mult2D_out(&a, &b, &out);
-        })
-        .def_static("from_numpy", from_numpy, py::arg("array"), py::arg("device")=0, py::arg("name")="")
-        .def_static("from_file", from_file, py::arg("filename"), py::arg("device")=0, py::arg("name")="")
+        }, py::arg("a"), py::arg("b"), py::arg("out"),
+            "Same semantics as mm(), writing the result into 'out' (shape must match).")
+        .def_static("from_numpy", from_numpy, py::arg("array"), py::arg("device")=0, py::arg("name")="",
+            "Create a tensor copying data from a numpy array (converted to float32).")
+        .def_static("from_file", from_file, py::arg("filename"), py::arg("device")=0, py::arg("name")="",
+            "Create a tensor from a .npy file loaded with allow_pickle=False.\n\n"
+            "The file must contain a single ndarray of a real numeric dtype\n"
+            "(float16/float32/float64, integers or bool), which is converted to a\n"
+            "contiguous float32 array. Object/pickled arrays and .npz archives are\n"
+            "rejected with ValueError.")
 
 
         // Lambdas
-        .def("setName", [](cuTensor& self, const std::string& n) {
-            self.name = n; // Assuming 'name' is a public member of cuTensor
-        })
+        .def("setName", &cuTensor::setName, py::arg("name"))
         .def("clone", [](const cuTensor &self) {
             return self.clone();
         })
         .def("clone", [](cuTensor& self, const std::string& n) {
             cuTensor *t=self.clone();
-            t->name = n;
+            t->setName(n);
             return t;
         })
         .def("transpose",[](cuTensor &self) {
@@ -115,7 +217,13 @@ PYBIND11_MODULE(cuTensor, m) {
 
         // operator overloading
         .def("__str__", &cuTensor::tostr)
-        .def("__len__", &cuTensor::getSize)
+        .def("__len__", [](const cuTensor &self) -> py::ssize_t {
+            // NumPy semantics: len(t) == shape[0]; scalars (0-d) have no len().
+            if (self.getDim() == 0) {
+                throw py::type_error("len() of unsized object");
+            }
+            return static_cast<py::ssize_t>(self.getShape()[0]);
+        })
         .def("__invert__",[](cuTensor &self) {
             if (self.get_ndim()!=2){
                 throw py::value_error("~ (transpose) only for 2D Tensor, use permute instead");

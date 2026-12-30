@@ -54,17 +54,24 @@ c=2/a
 # power
 c=a**2
 
-# len
+# len returns the size of the first dimension, like NumPy: len(a) == a.shape[0]
 print(len(a))
 
 # ...
 c=(2*a+b)/-(b**2)
 
-# matrix multiplication (mult2D), broadcasting is supported
+# matrix multiplication (mm / @): suffix of "a" contracted with prefix of "b".
+# NOTE: this is NOT NumPy-style batched matmul broadcasting. mm() finds the
+# largest trailing block of "a" whose element count equals a leading block of
+# "b", flattens the remaining leading dimensions of "a" into rows and the
+# remaining trailing dimensions of "b" into columns.
+# Here a=(2,10,3,5) and b=(3,5,4,7): the trailing (3,5) of "a" matches the
+# leading (3,5) of "b", so it is equivalent to (20,15) @ (15,28) reshaped to
+# (2,10,4,7).
 a=T.from_numpy(np.random.rand(2,10,3,5), name="a")
 b=T.from_numpy(np.random.rand(3,5,4,7), name="b")
 
-c=T.mm(a,b) # 2,10,3,5 * 3,5,4,7 = 2,10,4,7
+c=T.mm(a,b) # result shape: (2,10,4,7)
 print(c)
 
 # transpose, etc...

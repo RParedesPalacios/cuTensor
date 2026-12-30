@@ -11,48 +11,10 @@ using namespace std;
 /// reshape tensor to a new shape, admiting "-1" e.g. (2,3,5) to (-1,5) should be (6,5) 
 void cuTensor::reshape(const tshape &nshape)
 {
-    size_t newsize = 1;
-    int neg_index = -1;
-    tshape newshape = nshape;
-
-    for (int i = 0; i < newshape.size(); i++)
-    {
-        if (newshape[i] == -1)
-        {
-            if (neg_index != -1) msg("error: multiple occurrences of -1 in new shape\n");
-            neg_index = i;
-        }
-        else {
-            if (newshape[i] <= 0) msg("error: shape values must be positive or -1\n");
-            if (newsize > std::numeric_limits<size_t>::max() / static_cast<size_t>(newshape[i])) msg("error: tensor size overflow");
-            newsize *= static_cast<size_t>(newshape[i]);
-        }
-    }
-
-    if (neg_index != -1)
-    {
-        if (newsize == 0 || size % newsize != 0) msg("error: size mismatch. cannot reshape tensor\n");
-        if (size / newsize > static_cast<size_t>(std::numeric_limits<int>::max())) msg("error: inferred shape exceeds dimension limits\n");
-        int inferred = static_cast<int>(size / newsize);
-        if (inferred <= 0) msg("error: inferred shape is not positive\n");
-        newshape[neg_index] = inferred;
-        newsize *= static_cast<size_t>(inferred);
-    }
-    else
-    {
-        if (newsize != size) msg("error: size mismatch. cannot reshape tensor\n");
-    }
-
+    tshape newshape = cutensor_detail::infer_reshape_shape(size, nshape);
     shape = newshape;
-    ndim = shape.size();
-    strides.clear();
-    if (ndim > 0) {
-        strides.resize(ndim);
-        strides[ndim - 1] = 1;
-        for (int i = static_cast<int>(ndim) - 2; i >= 0; i--) {
-            strides[i] = strides[i + 1] * shape[i + 1];
-        }
-    }
+    ndim = static_cast<unsigned int>(shape.size());
+    strides = cutensor_detail::contiguous_strides(shape);
 }
 
 
@@ -61,7 +23,7 @@ void cuTensor::squeeze()
 {
     if (size == 0) msg("error: cannot squeeze an empty tensor\n");
     tshape nshape;
-    for (int i = 0; i < ndim; i++)
+    for (int i = 0; i < static_cast<int>(ndim); i++)
     {
         if (shape[i] != 1) nshape.push_back(shape[i]);
     }
@@ -71,11 +33,11 @@ void cuTensor::squeeze()
 
 void cuTensor::unsqueeze(int axis)
 {
-    if (axis < 0 || axis > ndim) msg("error: axis out of range\n");
+    if (axis < 0 || axis > static_cast<int>(ndim)) msg("error: axis out of range\n");
     tshape nshape;
     for (int i = 0; i < axis; i++) nshape.push_back(shape[i]);
     nshape.push_back(1);
-    for (int i = axis; i < ndim; i++) nshape.push_back(shape[i]);
+    for (int i = axis; i < static_cast<int>(ndim); i++) nshape.push_back(shape[i]);
     reshape(nshape);
 }
 
@@ -93,19 +55,9 @@ cuTensor* cuTensor::permute(tshape perm)
 
 void cuTensor::permute_(tshape perm)
 {
-    if (perm.size() != ndim) msg("error: permute must have the same number of dimensions\n");
+    cutensor_detail::validate_permutation(shape, perm);
 
     if (ndim == 0) return;
-
-    // validate permutation indices [0, ndim)
-    vector<bool> seen(ndim, false);
-    for (int i = 0; i < static_cast<int>(ndim); i++)
-    {
-        int p = perm[i];
-        if (p < 0 || p >= static_cast<int>(ndim)) msg("error: permute index out of range\n");
-        if (seen[p]) msg("error: permute indices must be unique\n");
-        seen[p] = true;
-    }
 
     // update shape
     tshape nshape(ndim);
@@ -113,13 +65,9 @@ void cuTensor::permute_(tshape perm)
     {
         nshape[i] = shape[perm[i]];
     }
-    // new strides
-    tstrides nstrides(ndim);
-    nstrides[ndim - 1] = 1;
-    for (int i = static_cast<int>(ndim) - 2; i >= 0; i--) {
-        nstrides[i] = nstrides[i + 1] * nshape[i + 1];
-    }    
-    gpu_permute_(device, size, ndim, strides.data(), nstrides.data(), perm.data(), ptr);
+    // new strides (contiguous layout of the permuted shape)
+    tstrides nstrides = cutensor_detail::contiguous_strides(nshape);
+    gpu_permute_(device, size, static_cast<int>(ndim), strides.data(), nstrides.data(), perm.data(), ptr);
 
     shape.swap(nshape);
     strides.swap(nstrides);
@@ -133,14 +81,7 @@ cuTensor * cuTensor::sum(cuTensor *A, cuTensor *B)
 {
     if (A->device != B->device) msg("error tensor device mismatch\n");
     if (A->size == 0 || B->size == 0) msg("error: cannot sum an empty tensor\n");
-    const size_t rank = std::max(A->shape.size(), B->shape.size());
-    tshape outshape(rank, 1);
-    for (size_t i = 0; i < rank; ++i) {
-        const int adim = i < rank - A->shape.size() ? 1 : A->shape[i - (rank - A->shape.size())];
-        const int bdim = i < rank - B->shape.size() ? 1 : B->shape[i - (rank - B->shape.size())];
-        if (adim != bdim && adim != 1 && bdim != 1) msg("error tensor shape mismatch for broadcasting\n");
-        outshape[i] = std::max(adim, bdim);
-    }
+    tshape outshape = cutensor_detail::broadcast_shape(A->shape, B->shape);
     std::unique_ptr<cuTensor> C(new cuTensor(outshape, A->device));
     gpu_sum(A->ptr, B->ptr, C->ptr, C->size, A->size, B->size, A->shape, B->shape, outshape, A->device);
     return C.release();

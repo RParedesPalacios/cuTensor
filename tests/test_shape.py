@@ -2,6 +2,8 @@
 import numpy as np
 import pytest
 
+pytestmark = pytest.mark.gpu
+
 
 def test_constructor_properties(ct):
     t = ct.cuTensor([2, 3, 4], name="t")
@@ -10,9 +12,16 @@ def test_constructor_properties(ct):
     assert t.size == 24
     assert list(t.stride) == [12, 4, 1]
     assert t.name == "t"
-    assert len(t) == 24
+    # __len__ matches NumPy: length of the first dimension, not total size.
+    assert len(t) == 2
     t.setName("renamed")
     assert t.name == "renamed"
+
+
+def test_len_scalar_raises_type_error(ct):
+    scalar = ct.cuTensor([])
+    with pytest.raises(TypeError):
+        len(scalar)
 
 
 def test_fill_arange_and_scalar(ct):
@@ -72,19 +81,19 @@ def test_zero_dim_tensor_is_valid_scalar(ct):
 
 
 def test_constructor_invalid_shape(ct):
-    with pytest.raises(RuntimeError):
+    with pytest.raises(ValueError):
         ct.cuTensor([2, 0])
-    with pytest.raises(RuntimeError):
+    with pytest.raises(ValueError):
         ct.cuTensor([-3, 4])
 
 
 def test_reshape_errors_keep_tensor_intact(ct):
     t = ct.cuTensor([2, 3])
-    with pytest.raises(RuntimeError):
+    with pytest.raises(ValueError):
         t.reshape([4, 2])
-    with pytest.raises(RuntimeError):
+    with pytest.raises(ValueError):
         t.reshape([-1, -1])
-    with pytest.raises(RuntimeError):
+    with pytest.raises(ValueError):
         t.reshape([0, 6])
     assert list(t.shape) == [2, 3]
     assert t.size == 6
@@ -92,9 +101,9 @@ def test_reshape_errors_keep_tensor_intact(ct):
 
 def test_unsqueeze_axis_errors(ct):
     t = ct.cuTensor([2, 3])
-    with pytest.raises(RuntimeError):
+    with pytest.raises(ValueError):
         t.unsqueeze(-1)
-    with pytest.raises(RuntimeError):
+    with pytest.raises(ValueError):
         t.unsqueeze(3)
     assert list(t.shape) == [2, 3]
 
@@ -104,11 +113,11 @@ def test_empty_tensor_operations_fail_cleanly(ct):
     assert empty.size == 0
     assert list(empty.shape) == []
     assert empty.dim == 0
-    with pytest.raises(RuntimeError):
+    with pytest.raises(ValueError):
         empty.to_numpy()
-    with pytest.raises(RuntimeError):
+    with pytest.raises(ValueError):
         empty.clone()
-    with pytest.raises(RuntimeError):
+    with pytest.raises(ValueError):
         empty.apply(lambda data: None)
-    with pytest.raises(RuntimeError):
+    with pytest.raises(ValueError):
         empty.squeeze()

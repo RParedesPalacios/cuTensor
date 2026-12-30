@@ -2,6 +2,8 @@
 import numpy as np
 import pytest
 
+pytestmark = pytest.mark.gpu
+
 
 def randn(shape, seed):
     rng = np.random.default_rng(seed)
@@ -56,7 +58,7 @@ def test_broadcasting_sum_matches_numpy(ct):
 def test_broadcast_incompatible_shapes_raise(ct):
     a = ct.cuTensor([2, 3])
     b = ct.cuTensor([4, 3])
-    with pytest.raises(RuntimeError):
+    with pytest.raises(ValueError):
         a + b
 
 
@@ -97,6 +99,30 @@ def test_apply_and_clone(ct):
     np.testing.assert_array_equal(c.to_numpy(), base * 6)
 
 
+def test_apply_uses_returned_array(ct):
+    base = np.arange(6, dtype=np.float32).reshape(2, 3)
+    t = ct.cuTensor.from_numpy(base)
+
+    # Returning a new array replaces the tensor content.
+    t.apply(lambda data: data * 2)
+    np.testing.assert_array_equal(t.to_numpy(), base * 2)
+
+    # Non-float32 return values are converted to float32.
+    t.apply(lambda data: (data + 1).astype(np.float64))
+    np.testing.assert_allclose(t.to_numpy(), base * 2 + 1)
+
+    # Returning an array with a different shape is rejected and leaves data intact.
+    before = t.to_numpy().copy()
+    with pytest.raises(ValueError, match="shape mismatch"):
+        t.apply(lambda data: data.reshape(3, 2))
+    np.testing.assert_array_equal(t.to_numpy(), before)
+
+    # Returning an unsupported object is rejected.
+    with pytest.raises(ValueError):
+        t.apply(lambda data: {"not": "an array"})
+    np.testing.assert_array_equal(t.to_numpy(), before)
+
+
 def test_matmul_matches_numpy(ct):
     a_np = randn((3, 4), 11)
     b_np = randn((4, 5), 12)
@@ -133,12 +159,12 @@ def test_mm_errors(ct):
     a = ct.cuTensor.from_numpy(randn((3, 4), 19))
     b = ct.cuTensor.from_numpy(randn((4, 5), 20))
     wrong_shape = ct.cuTensor([5, 3])
-    with pytest.raises(RuntimeError, match="shape"):
+    with pytest.raises(ValueError, match="shape"):
         ct.cuTensor.mm_out(a, b, wrong_shape)
     square = ct.cuTensor.from_numpy(randn((4, 4), 21))
-    with pytest.raises(RuntimeError, match="alias"):
+    with pytest.raises(ValueError, match="alias"):
         ct.cuTensor.mm_out(square, square, square)
-    with pytest.raises(RuntimeError):
+    with pytest.raises(ValueError):
         ct.cuTensor.mm(ct.cuTensor([2, 3]), ct.cuTensor([4, 5]))
-    with pytest.raises(RuntimeError):
+    with pytest.raises(ValueError):
         ct.cuTensor.mm(ct.cuTensor([3]), ct.cuTensor([3, 2]))

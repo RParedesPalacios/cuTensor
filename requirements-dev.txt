@@ -1,0 +1,4 @@
+# Development and test dependencies (runtime dependency: numpy, see pyproject.toml).
+numpy
+pytest>=7
+ruff
